@@ -1,0 +1,179 @@
+{
+  "card_id": "ng_a_card",
+  "features": [
+    {
+      "name": "feat_no_legal_action_rate",
+      "name_cn": "无诉讼账户比率",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.no_legal_action_accounts",
+        "rcp_crc_risk_control_features.total_closed_accounts",
+        "rcp_crc_risk_control_features.active_accounts"
+      ]
+    },
+    {
+      "name": "crc_avg_current_balance",
+      "name_cn": "平均当前余额",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.avg_current_balance"]
+    },
+    {
+      "name": "feat_closed_to_total_ratio",
+      "name_cn": "结清账户比率",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.total_closed_accounts",
+        "rcp_crc_risk_control_features.facilities"
+      ]
+    },
+    {
+      "name": "crc_max_of_days_in_arrears_cal",
+      "name_cn": "最大逾期天数",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.max_of_days_in_arrears_cal"]
+    },
+    {
+      "name": "age",
+      "name_cn": "年龄",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "user_info.birthday",
+        "rcp_crc_risk_control_features.days_since_birth"
+      ]
+    },
+    {
+      "name": "crc_avg_credit_limit",
+      "name_cn": "平均授信额度",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.avg_credit_limit"]
+    },
+    {
+      "name": "feat_performing_to_facilities_ratio",
+      "name_cn": "正常履约授信比率",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.performing_facilities",
+        "rcp_crc_risk_control_features.facilities"
+      ]
+    },
+    {
+      "name": "crc_total_credit_limit",
+      "name_cn": "总授信额度",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.total_credit_limit"]
+    },
+    {
+      "name": "gender",
+      "name_cn": "性别",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "user_info.gender",
+        "rcp_crc_risk_control_features.gender"
+      ]
+    },
+    {
+      "name": "feat_arrears_days_spread",
+      "name_cn": "逾期天数离散度",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.max_of_days_in_arrears_cal",
+        "rcp_crc_risk_control_features.sum_of_days_in_arrears_cal"
+      ]
+    },
+    {
+      "name": "crc_single_institution_concentration",
+      "name_cn": "单一机构集中度",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.single_institution_concentration"]
+    },
+    {
+      "name": "feat_secured_to_total_ratio",
+      "name_cn": "担保账户占总授信比",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.secured_accounts",
+        "rcp_crc_risk_control_features.facilities"
+      ]
+    },
+    {
+      "name": "exp_healthy_margin",
+      "name_cn": "健康资产净额",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.performing_asset_count",
+        "rcp_crc_risk_control_features.sub_standard_asset_count"
+      ]
+    },
+    {
+      "name": "feat_performing_asset_to_total_ratio",
+      "name_cn": "正常资产占总资产比",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.performing_asset_count",
+        "rcp_crc_risk_control_features.total_asset_count"
+      ]
+    },
+    {
+      "name": "feat_secured_to_active_ratio",
+      "name_cn": "担保账户占在贷比",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.secured_accounts",
+        "rcp_crc_risk_control_features.active_accounts"
+      ]
+    },
+    {
+      "name": "crc_security_coverage_rate",
+      "name_cn": "担保覆盖率",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.security_coverage_rate"]
+    },
+    {
+      "name": "exp_address_change_density",
+      "name_cn": "地址变更密度",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": [
+        "rcp_crc_risk_control_features.total_address_changes",
+        "rcp_crc_risk_control_features.total_addresses"
+      ]
+    },
+    {
+      "name": "crc_total_address_changes",
+      "name_cn": "地址变更总数",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.total_address_changes"]
+    },
+    {
+      "name": "crc_performing_facilities_ratio",
+      "name_cn": "正常还款账户占比",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.performing_facilities_ratio"]
+    },
+    {
+      "name": "crc_non_performing_facilities",
+      "name_cn": "不良授信笔数",
+      "status": "baseline",
+      "tier": "Tier-1",
+      "lineage": ["rcp_crc_risk_control_features.non_performing_facilities"]
+    }
+  ]
+}

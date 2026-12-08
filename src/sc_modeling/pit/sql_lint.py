@@ -1,0 +1,209 @@
+"""Gate 1: sqlglot AST-based Point-in-Time (PIT) SQL linter."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import sqlglot
+from sqlglot import exp
+
+from sc_modeling.config import CardProfile
+
+
+@dataclass
+class LintResult:
+    """Structured result of PIT SQL AST checks."""
+
+    passed: bool
+    violations: list[dict[str, str]]
+    tables_found: list[str]
+    columns_checked: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _strip_alias_name(col_expr: exp.Expression) -> str | None:
+    if isinstance(col_expr, exp.Alias):
+        return col_expr.alias
+    return None
+
+
+def _build_alias_map(tree: exp.Expression) -> dict[str, str]:
+    """Map SQL table aliases (e.g. `oa`, `crc_feat`) to canonical table names."""
+    alias_map: dict[str, str] = {}
+    for tbl in tree.find_all(exp.Table):
+        tname = tbl.name
+        if not tname:
+            continue
+        alias_map[tname.lower()] = tname
+        if tbl.alias:
+            alias_map[tbl.alias.lower()] = tname
+    return alias_map
+
+
+def _canonical_col(col: exp.Column, alias_map: dict[str, str]) -> str:
+    table_ref = col.table.lower() if col.table else ""
+    col_name = col.name
+    if table_ref and table_ref in alias_map:
+        return f"{alias_map[table_ref]}.{col_name}"
+    if table_ref:
+        return f"{table_ref}.{col_name}"
+    return col_name
+
+
+def _has_pit_time_predicate(
+    node: exp.Expression,
+    detail_table: str,
+    anchor_col: str,
+    alias_map: dict[str, str],
+) -> bool:
+    """Check whether `node` contains `<detail_table>.<col> < / <= <anchor_col>`."""
+    for cmp_expr in node.find_all((exp.LT, exp.LTE, exp.GT, exp.GTE)):
+        left = cmp_expr.left
+        right = cmp_expr.right
+        if not (isinstance(left, exp.Column) and isinstance(right, exp.Column)):
+            continue
+        left_canon = _canonical_col(left, alias_map)
+        right_canon = _canonical_col(right, alias_map)
+        # Detail < Anchor or Anchor > Detail
+        if isinstance(cmp_expr, (exp.LT, exp.LTE)):
+            if left_canon.startswith(f"{detail_table}.") and right_canon == anchor_col:
+                return True
+        if isinstance(cmp_expr, (exp.GT, exp.GTE)):
+            if right_canon.startswith(f"{detail_table}.") and left_canon == anchor_col:
+                return True
+    return False
+
+
+def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
+    """Parse SQL with sqlglot and enforce table whitelist, forbidden columns, and PIT joins."""
+    violations: list[dict[str, str]] = []
+    parsed = sqlglot.parse_one(sql_text, read="mysql")
+
+    alias_map = _build_alias_map(parsed)
+    tables_found = sorted({tbl.name for tbl in parsed.find_all(exp.Table) if tbl.name})
+
+    # 1. Table whitelist and cross-country blacklist
+    for tname in tables_found:
+        if tname in profile.forbidden_tables:
+            violations.append(
+                {
+                    "rule": "FORBIDDEN_TABLE",
+                    "detail": f"Table `{tname}` is explicitly forbidden for {profile.card_id}.",
+                }
+            )
+        elif tname not in profile.allowed_tables:
+            violations.append(
+                {
+                    "rule": "UNLISTED_TABLE",
+                    "detail": f"Table `{tname}` is not in allowed_tables for {profile.card_id}.",
+                }
+            )
+
+    # 2. Forbidden feature / post-loan / deprecated columns
+    contract = profile.schema_contract
+    label_col = str(contract.get("label_col", "label_bad"))
+    anchor_col = str(contract["anchor_time_col"])
+    due_date_col = str(contract.get("due_date_col", ""))
+    overdue_days_col = str(contract.get("overdue_days_col", ""))
+
+    # Identify SELECT projections that define label or allowed maturity filter
+    allowed_post_cols_in_label = {overdue_days_col, due_date_col}
+    columns_checked: set[str] = set()
+
+    # Check SELECT expressions individually
+    for select_expr in parsed.find_all(exp.Select):
+        for proj in select_expr.expressions:
+            proj_alias = _strip_alias_name(proj)
+            for col in proj.find_all(exp.Column):
+                canon = _canonical_col(col, alias_map)
+                columns_checked.add(canon)
+                if canon in profile.forbidden_feature_columns:
+                    if proj_alias == label_col and canon in allowed_post_cols_in_label:
+                        continue
+                    violations.append(
+                        {
+                            "rule": "FORBIDDEN_FEATURE_COLUMN",
+                            "detail": f"Forbidden column `{canon}` used in SELECT projection `{proj_alias or proj.sql()}`.",
+                        }
+                    )
+
+    # Also check WHERE / JOIN / GROUP BY / ORDER BY for strictly forbidden columns
+    # (except maturity filter on due_date_col in WHERE)
+    strictly_never_in_query = set(profile.forbidden_feature_columns) - allowed_post_cols_in_label
+    for col in parsed.find_all(exp.Column):
+        canon = _canonical_col(col, alias_map)
+        columns_checked.add(canon)
+        if canon in strictly_never_in_query:
+            violations.append(
+                {
+                    "rule": "FORBIDDEN_COLUMN",
+                    "detail": f"Forbidden/deprecated/leakage column `{canon}` referenced in query.",
+                }
+            )
+
+    # 3. PIT temporal constraint check for every joined detail table
+    detail_tables = set(profile.pit_rules.get("detail_tables", []))
+    joined_detail_tables = [t for t in tables_found if t in detail_tables]
+    for detail_table in joined_detail_tables:
+        # Check if any JOIN ON or subquery/WHERE enforces <detail_table>.<time> < / <= anchor_col
+        has_pit = False
+        for join_node in parsed.find_all(exp.Join):
+            join_tables = {t.name for t in join_node.find_all(exp.Table) if t.name}
+            if detail_table in join_tables and _has_pit_time_predicate(
+                join_node, detail_table, anchor_col, alias_map
+            ):
+                has_pit = True
+                break
+        if not has_pit and _has_pit_time_predicate(parsed, detail_table, anchor_col, alias_map):
+            has_pit = True
+        if not has_pit:
+            violations.append(
+                {
+                    "rule": "MISSING_PIT_CONSTRAINT",
+                    "detail": (
+                        f"Detail table `{detail_table}` lacks a Point-in-Time predicate "
+                        f"(`<detail_time> < {anchor_col}`)."
+                    ),
+                }
+            )
+
+    # 4. Device risk ORDER_SUCCESS prohibition for A-Card
+    if "device_risk_record" in tables_found:
+        forbidden_literals = set(profile.pit_rules.get("forbidden_string_literals_with_device_risk", []))
+        for lit in parsed.find_all(exp.Literal):
+            if lit.is_string and lit.this in forbidden_literals:
+                violations.append(
+                    {
+                        "rule": "FORBIDDEN_DEVICE_RISK_STEP",
+                        "detail": (
+                            f"String literal `{lit.this}` is forbidden when querying `device_risk_record` "
+                            f"for {profile.card_id}."
+                        ),
+                    }
+                )
+
+    # Deduplicate violations preserving order
+    deduped: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for v in violations:
+        key = (v["rule"], v["detail"])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(v)
+
+    return LintResult(
+        passed=len(deduped) == 0,
+        violations=deduped,
+        tables_found=tables_found,
+        columns_checked=sorted(columns_checked),
+    )
+
+
+def lint_pit_sql_file(sql_path: Path, profile: CardProfile) -> LintResult:
+    """Read SQL file from disk and run PIT AST lint."""
+    sql_text = sql_path.read_text(encoding="utf-8")
+    return lint_pit_sql(sql_text, profile)

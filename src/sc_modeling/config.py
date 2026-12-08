@@ -1,0 +1,122 @@
+"""Profile configuration loader for scorecard-modeling."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True)
+class CardProfile:
+    """Loaded card profile contract from `profiles/<card_id>.yaml`."""
+
+    card_id: str
+    raw: dict[str, Any]
+    profile_path: Path
+    project_root: Path = PROJECT_ROOT
+
+    @property
+    def champion_meta_path(self) -> Path:
+        return (self.project_root / self.raw["champion"]["meta_path"]).resolve()
+
+    @property
+    def champion_target_polarity(self) -> str:
+        return str(self.raw["champion"]["target_polarity"])
+
+    @property
+    def candidate_target_polarity(self) -> str:
+        return str(self.raw["candidate"]["target_polarity"])
+
+    @property
+    def pit_sql_path(self) -> Path:
+        return (self.project_root / self.raw["candidate"]["pit_sql_path"]).resolve()
+
+    @property
+    def registry_path(self) -> Path:
+        return (self.project_root / self.raw["candidate"]["registry_path"]).resolve()
+
+    @property
+    def default_dataset_path(self) -> Path:
+        return (self.project_root / self.raw["candidate"]["default_dataset_path"]).resolve()
+
+    @property
+    def predictor_path(self) -> Path:
+        return (self.project_root / "../scorecard-ng/app/algorithm/risk_score_predictor.py").resolve()
+
+    @property
+    def schema_contract(self) -> dict[str, Any]:
+        return dict(self.raw["schema_contract"])
+
+    @property
+    def allowed_tables(self) -> set[str]:
+        return set(self.raw.get("allowed_tables", []))
+
+    @property
+    def forbidden_tables(self) -> set[str]:
+        return set(self.raw.get("forbidden_tables", []))
+
+    @property
+    def forbidden_feature_columns(self) -> set[str]:
+        return set(self.raw.get("forbidden_feature_columns", []))
+
+    @property
+    def pit_rules(self) -> dict[str, Any]:
+        return dict(self.raw.get("pit_rules", {}))
+
+    @property
+    def cv_protocol(self) -> dict[str, Any]:
+        return dict(self.raw["cv_protocol"])
+
+    @property
+    def quality_gates(self) -> dict[str, Any]:
+        return dict(self.raw["quality_gates"])
+
+    @property
+    def score_scaling(self) -> dict[str, Any]:
+        return dict(self.raw["score_scaling"])
+
+    @property
+    def stop_conditions(self) -> dict[str, Any]:
+        return dict(self.raw["stop_conditions"])
+
+
+def load_profile(profile_name: str, project_root: Path | None = None) -> CardProfile:
+    """Load `profiles/<profile_name>.yaml` and validate required sections."""
+    root = (project_root or PROJECT_ROOT).resolve()
+    candidate = Path(profile_name)
+    if candidate.suffix in (".yaml", ".yml") and candidate.exists():
+        profile_path = candidate.resolve()
+    else:
+        profile_path = (root / "profiles" / f"{profile_name}.yaml").resolve()
+
+    if not profile_path.exists():
+        raise FileNotFoundError(f"Profile not found: {profile_path}")
+
+    with profile_path.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+
+    required_keys = (
+        "card_id",
+        "champion",
+        "candidate",
+        "schema_contract",
+        "allowed_tables",
+        "cv_protocol",
+        "quality_gates",
+        "score_scaling",
+    )
+    missing = [k for k in required_keys if k not in raw]
+    if missing:
+        raise ValueError(f"Profile {profile_path} missing required keys: {missing}")
+
+    return CardProfile(
+        card_id=str(raw["card_id"]),
+        raw=raw,
+        profile_path=profile_path,
+        project_root=root,
+    )

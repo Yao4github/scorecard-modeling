@@ -1,0 +1,45 @@
+[project]
+name = "scorecard-modeling"
+version = "0.1.0"
+description = "Offline deterministic scorecard modeling workbench with 4-layer Loop Engineering guardrails"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "lightgbm>=4.3.0",
+    "scikit-learn>=1.4.0",
+    "numpy>=2.0.0",
+    "pandas>=2.1.0",
+    "pyarrow>=15.0.0",
+    "pyyaml>=6.0.1",
+    "sqlglot>=23.0.0",
+    "matplotlib>=3.8.0",
+    "scipy>=1.12.0",
+    "optuna>=3.6.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+]
+
+[project.scripts]
+sc-model = "sc_modeling.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sc_modeling", "features"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP"]
+ignore = ["E501", "B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]

@@ -1,0 +1,50 @@
+# `scorecard-modeling` 离线评分卡建模工作台规范
+
+本工程是独立于在线推理服务（`../scorecard-ng/`）的离线评分卡建模工作台，**零 LLM SDK 依赖**，采用 **Loop Engineering 四层护栏 + 分阶段双环（Feature Loop / Modeling Loop）** 架构，由外部 Coding Agent（Maker / Critic 分离）通过标准 CLI 驱动执行。
+
+---
+
+## 1. 工程定位与硬性红线
+
+1. **零 LLM SDK 约束**：`pyproject.toml` 严禁引入任何 LLM API SDK；推理大脑由宿主 Agent 担任，本工程仅提供确定性数据管道、护栏门禁、评估裁判、诊断绘图与产物打包。
+2. **表名与字段名连接规范**：所有文档、SQL、YAML 契约与特征注册表中引用数据库表和字段时，必须统一使用 **`.`** 连接（`<表名>.<字段名>`，如 `order_apply.create_time`、`rcp_crc_risk_control_features.credit_usage_rate`），严禁将 `.` 替换为 `_`。
+3. **跨国与卡种物理隔离**：
+   - **NG（尼日利亚）**：`NGN` / `BVN` / `rcp_crc_*` / `order_apply.tenant_id in (8, 9, 200)`；严禁引用 `radar_dt_phill_customer.*`、`user_wallet_account.*`。
+   - **UG（乌干达）**：`UGX` / `NIN` / `order_apply.tenant_id in (85, 89, 90, 91)`；严禁引用 `rcp_crc_*`、`user_bank_info.*`。
+4. **统一目标极性（严禁符号反转）**：
+   - 所有在本工作台新建的模型统一锁定 **`target_polarity: "bad_is_1"`**（`y = 1` 表示违约坏客 `DPD >= 7`）；
+   - 现役冠军 `a_ng_modelv2` 为历史 `good_is_1`（`y = 1` 表示正常好客），评估对比时由 Oracle 自动取 `p_bad = 1.0 - p_good`，严禁与新模型极性混算。
+5. **两级特征开发分层**：
+   - **Tier-1（优先自动循环）**：仅依赖现役 `rcp_crc_risk_control_features` / `rcp_crc_report` / `user_info` 已落库列，可在 Python `etl.py` 内存实时计算的特征（零后端改动直发）；
+   - **Tier-2（审批队列）**：需改动 `XYCLoan` Java ETL 或新增库表字段的底层特征，仅登记需求不阻塞 Tier-1 循环。
+6. **只读保护与临时目录**：对 `../scorecard-ng/` 仅做只读引用（一致性门禁加载 `PurePythonTreePredictor` 与冠军 `model_meta.json`）；临时脚本、样本 Parquet 与诊断图一律放入 `./tmp/`，严禁使用内联 `python -c`。
+
+---
+
+## 2. 6 条标准确定性 CLI（Agent 交互接口）
+
+所有命令均输出结构化 JSON 到 `stdout` 并返回确定性退出码（`0` = PASS / KEEP，`1` = FAIL / DROP）：
+
+1. `uv run sc-model pit-lint --profile <card>`
+   - **Gate 1（PIT SQL 静态 AST 校验）**：检查表白名单、禁用黑名单（含 `order_apply.history_repay_count` / `rcp_crc_risk_control_features.user_label` / `ORDER_SUCCESS`）、明细时间 `< order_apply.create_time` 约束。
+2. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`
+   - **Gate 2 + Gate 3（防泄漏哨兵 + 特征质量门控）**：验证时间与实体折间零重叠、Fit/Transform 扰动哨兵不变性、缺失率/方差/共线性/IV/跨月 PSI。
+3. `uv run sc-model evaluate --profile <card> [--candidates f1,f2]`
+   - **Gate 4（Time-CV Keep/Drop 裁判）**：复现现役 Champion 基线，在 3 折 Expanding Time-Split 上评估候选特征，输出 `KEEP` / `DROP` 并追加写入 `runs/experiment_ledger.jsonl`。
+4. `uv run sc-model diagnose --profile <card> [--run-id <id>]`
+   - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵）及 `diagnostics_summary.json` 供独立 Critic 审图。
+5. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
+   - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
+6. `uv run sc-model release-oot --profile <card> --version <new_ver>`
+   - **Stage 5（Locked OOT 一次性解封验收）**：评估物理隔离的 OOT 集与 Champion Swap-Set，生成 `model_meta.json`、`parity_golden.json`、`release_report.json`。
+
+---
+
+## 3. 双环迭代与熔断规则
+
+- **Maker / Critic 隔离**：Maker 仅可操作 `Dev-Train/Val` 与 `Meta-Val` 探针，**严禁偷看 `tmp/oot_vault/` 下的 Locked OOT 索引**；Critic 在独立上下文中审计代理泄漏与 5 张诊断图。
+- **单轮粒度**：每轮 Feature Loop 仅验证 **1–3 个同族金融假设特征**，保证因果可归因；未达 `KEEP` 门槛必须回滚工作区变更。
+- **硬性熔断上限**：
+  - Feature Loop $\le 25$ 轮；Modeling Loop $\le 15$ 轮；
+  - 早停耐心值（Patience）$= 5$ 轮；
+  - 同一报错签名连续出现 $3$ 次立即中止并转人工排查。
