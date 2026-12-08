@@ -14,6 +14,13 @@ import pandas as pd
 from sc_modeling.config import CardProfile
 from sc_modeling.gates.feature_quality import compute_iv, compute_psi
 from sc_modeling.gates.keep_drop_oracle import compute_ks
+from sc_modeling.miners.multidomain_assembler import load_multidomain_bundle
+from sc_modeling.slicing.cohort_slicer import (
+    ALL_13_SLICE_DIMS,
+    build_slice_frame,
+    plot_sliced_iv_heatmap,
+    run_sliced_eda,
+)
 
 
 def _audit_json_columns(df: pd.DataFrame, json_cols: list[str], gesture_expected: list[str]) -> list[dict[str, Any]]:
@@ -52,6 +59,7 @@ def run_multidomain_eda(
     dataset_dir: Path,
     profile: CardProfile,
     run_id: str | None = None,
+    slice_by: list[str] | None = None,
 ) -> dict[str, Any]:
     """Profile spine + all present domain Parquet files and produce EDA report + mining hypotheses."""
     run_id = run_id or f"eda_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
@@ -200,6 +208,27 @@ def run_multidomain_eda(
 
     out_dir = profile.project_root / "tmp" / "eda" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Cohort slicing & post-loan attribution (if domain_slices.parquet exists)
+    cohort_slicing: dict[str, Any] | None = None
+    heatmap_path: Path | None = None
+    slices_file = dataset_dir / "domain_slices.parquet"
+    if slices_file.exists():
+        slice_raw = pd.read_parquet(slices_file)
+        bundle_for_slice = load_multidomain_bundle(dataset_dir)
+        slice_frame = build_slice_frame(bundle_for_slice.spine_df, slice_raw)
+        target_dims = slice_by if slice_by else ALL_13_SLICE_DIMS
+        cohort_slicing = run_sliced_eda(
+            slice_df=slice_frame,
+            feat_df=bundle_for_slice.stateless_features_df,
+            y=bundle_for_slice.spine_df["label_bad"].to_numpy(),
+            slice_dims=target_dims,
+        )
+        heatmap_path = plot_sliced_iv_heatmap(
+            cohort_slicing.get("feature_heterogeneity", []),
+            out_dir / "sliced_iv_heatmap.png",
+        )
+
     report = {
         "passed": True,
         "run_id": run_id,
@@ -210,6 +239,8 @@ def run_multidomain_eda(
         "json_audits": json_audits,
         "top_univariate_signals": univariate_signals[:30],
         "mining_hypotheses": hypotheses,
+        "cohort_slicing": cohort_slicing,
+        "sliced_iv_heatmap_path": str(heatmap_path) if heatmap_path else None,
     }
     report_path = out_dir / "eda_report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

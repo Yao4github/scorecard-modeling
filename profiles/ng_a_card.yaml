@@ -141,6 +141,96 @@ domains:
     join_key: order_id
     granularity: one_to_many
     description: "Pre-order user_location_record GPS & H3 history"
+  slices:
+    sql_path: data/pit_sql/ng_a/domain_slices.sql
+    tier: Analysis-Only
+    join_key: order_id
+    granularity: one_to_one
+    allow_post_loan_attribution: true
+    description: "13-dimension cohort slicing & post-loan attribution frame (NEVER enter training features)"
+
+slice_only_forbidden_in_features:
+  - post_loan_rating
+  - in_loan_rating
+  - internal_pre_loan_rating
+  - collection_record.collection_status
+  - collection_record.label_path
+  - collection_record.result
+  - user_extra.credit_level
+  - user_extra.risk_score
+  - user_extra.vip_level
+
+slice_dimensions:
+  loan_stage:
+    source: "order_apply.is_first / order_apply.is_usernew / order_apply.repay_count"
+    role: slice_only
+    allow_as_model_feature: false
+    description: "首复贷分卡边界（新客首贷 vs 复借）"
+  product_id:
+    source: "order_apply.product_id"
+    role: slice_only
+    allow_as_model_feature: false
+    description: "贷款产品 ID"
+  product_period:
+    source: "order_apply.product_period"
+    role: slice_only
+    allow_as_model_feature: false
+    description: "产品借款期次/周期"
+  app_package:
+    source: "order_extra.app_package / order_extra.app_name / user_extra.reg_app_from"
+    role: slice_only
+    allow_as_model_feature: false
+    description: "申请/注册所属 APP 包名"
+  repay_tier:
+    source: "order_apply.repay_count"
+    role: slice_and_feature
+    allow_as_model_feature: true
+    bins: ["new", "tier_1", "tier_2_3", "tier_4_plus"]
+    description: "历史成功结清复借笔次梯队"
+  active_loan_cnt_band:
+    source: "order_apply.id (PIT active count before order_apply.create_time)"
+    role: slice_and_feature
+    allow_as_model_feature: true
+    bins: ["0", "1", "2+"]
+    description: "申请时刻真实在贷笔数"
+  active_loan_amt_band:
+    source: "order_apply.loan_amount (PIT active sum before order_apply.create_time)"
+    role: slice_and_feature
+    allow_as_model_feature: true
+    bins: ["0", "1_50k", "50k_150k", "150k_plus"]
+    description: "申请时刻真实在贷金额"
+  mob_band:
+    source: "order_apply.create_time - user_info.create_time"
+    role: slice_and_feature
+    allow_as_model_feature: true
+    bins: ["0d_instant", "1_7d", "8_30d", "31_90d", "90d_plus"]
+    description: "注册账龄 MOB"
+  admin_area:
+    source: "user_base_info.live_province_name / user_location_record.admin_area"
+    role: slice_and_feature
+    allow_as_model_feature: true
+    description: "行政地区（省/州）"
+  age_band:
+    source: "user_info.birthday / rcp_crc_risk_control_features.days_since_birth"
+    role: slice_and_feature
+    allow_as_model_feature: true
+    bins: ["18_24", "25_34", "35_44", "45_plus"]
+    description: "申请时年龄段"
+  pre_loan_rating:
+    source: "rcp_crc_risk_control_features.credit_rating / rcp_fcr_credit_account_summary.rating / user_extra.credit_level"
+    role: slice_only
+    allow_as_model_feature: false
+    description: "贷前评级（外部局评级可单独衍生；内部旧评级禁止直接入模）"
+  in_loan_rating:
+    source: "user_extra.vip_level / user_extra.credit_level"
+    role: slice_only
+    allow_as_model_feature: false
+    description: "贷中评级（仅分析切片，禁止覆盖式快照直接入模）"
+  post_loan_rating:
+    source: "collection_record.collection_status / collection_record.label_path"
+    role: post_loan_attribution_only
+    allow_as_model_feature: false
+    description: "贷后催收表现评级（绝对禁止入模，仅用于误放归因分析）"
 
 code_sources:
   java_entities:

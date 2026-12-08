@@ -23,7 +23,14 @@ from sc_modeling.gates.keep_drop_oracle import build_time_splits, evaluate_round
 from sc_modeling.gates.leakage_sentinel import run_gate2_checks
 from sc_modeling.gates.parity_gate import verify_model_parity
 from sc_modeling.loop.feature_loop import run_multidomain_feature_loop
+from sc_modeling.miners.multidomain_assembler import load_multidomain_bundle
 from sc_modeling.pit.sql_lint import lint_all_domain_sqls, lint_pit_sql_file
+from sc_modeling.slicing.cohort_slicer import (
+    ALL_13_SLICE_DIMS,
+    build_slice_frame,
+    plot_sliced_iv_heatmap,
+    run_sliced_eda,
+)
 
 
 def _parse_csv_arg(val: str | None) -> list[str]:
@@ -66,7 +73,14 @@ def main(argv: list[str] | None = None) -> int:
     p_eda = sub.add_parser("eda", help="Run automated multi-domain EDA and hypothesis generation")
     p_eda.add_argument("--profile", required=True)
     p_eda.add_argument("--dataset-dir", default=None)
+    p_eda.add_argument("--slice-by", default=None)
     p_eda.add_argument("--run-id", default=None)
+
+    p_slice = sub.add_parser("slice-mine", help="Run 13-dimension cohort slicing, heterogeneity mining, and post-loan attribution")
+    p_slice.add_argument("--profile", required=True)
+    p_slice.add_argument("--dataset-dir", default=None)
+    p_slice.add_argument("--slice-by", default="all")
+    p_slice.add_argument("--run-id", default="slice_mine_latest")
 
     p_loop = sub.add_parser("mine-loop", help="Run automated multi-domain feature mining Agent Loop")
     p_loop.add_argument("--profile", required=True)
@@ -137,9 +151,37 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eda":
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
-        res = run_multidomain_eda(ds_dir, profile, run_id=args.run_id)
+        slice_dims = None if not args.slice_by or args.slice_by == "all" else _parse_csv_arg(args.slice_by)
+        res = run_multidomain_eda(ds_dir, profile, run_id=args.run_id, slice_by=slice_dims)
         _print_json(res)
         return 0 if res["passed"] else 1
+
+    if args.command == "slice-mine":
+        ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
+        slices_path = ds_dir / "domain_slices.parquet"
+        if not slices_path.exists():
+            raise FileNotFoundError(f"domain_slices.parquet not found in {ds_dir}")
+        bundle = load_multidomain_bundle(ds_dir)
+        slice_frame = build_slice_frame(bundle.spine_df, pd.read_parquet(slices_path))
+        dims = ALL_13_SLICE_DIMS if args.slice_by == "all" else _parse_csv_arg(args.slice_by)
+        s_res = run_sliced_eda(
+            slice_df=slice_frame,
+            feat_df=bundle.stateless_features_df,
+            y=bundle.spine_df["label_bad"].to_numpy(),
+            slice_dims=dims,
+        )
+        out_dir = profile.project_root / "tmp" / "eda" / args.run_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        heatmap = plot_sliced_iv_heatmap(
+            s_res.get("feature_heterogeneity", []),
+            out_dir / "sliced_iv_heatmap.png",
+        )
+        s_report = {"passed": True, "heatmap_path": str(heatmap) if heatmap else None, **s_res}
+        report_path = out_dir / "slice_mine_report.json"
+        report_path.write_text(json.dumps(s_report, ensure_ascii=False, indent=2), encoding="utf-8")
+        s_report["report_path"] = str(report_path)
+        _print_json(s_report)
+        return 0
 
     if args.command == "mine-loop":
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir

@@ -35,6 +35,14 @@
       "join_key": "order_id",
       "granularity": "one_to_many",
       "description": "Pre-order user_location_record GPS & H3 history"
+    },
+    "slices": {
+      "sql_path": "data/pit_sql/ng_a/domain_slices.sql",
+      "tier": "Analysis-Only",
+      "join_key": "order_id",
+      "granularity": "one_to_one",
+      "allow_post_loan_attribution": true,
+      "description": "13-dimension cohort slicing & post-loan attribution frame (NEVER enter training features)"
     }
   },
   "entities": {

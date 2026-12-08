@@ -35,6 +35,12 @@ from sc_modeling.miners.multidomain_assembler import (
     load_multidomain_bundle,
 )
 from sc_modeling.miners.pit_graph_miner import mine_pit_graph_features
+from sc_modeling.slicing.cohort_slicer import (
+    ALL_13_SLICE_DIMS,
+    assert_no_slice_only_leakage,
+    build_slice_frame,
+    evaluate_by_slices,
+)
 
 
 def _build_candidate_batches(
@@ -230,6 +236,7 @@ def run_multidomain_feature_loop(
     for r_idx, (family, cand_batch) in enumerate(batches, start=1):
         try:
             trial_cols = current_features + cand_batch
+            assert_no_slice_only_leakage(trial_cols, profile)
             pipeline_fn = _make_sentinel_pipeline(bundle, trial_cols, label_col)
             g2 = run_gate2_checks(tr_raw_last, va_raw_last, time_col, entity_col, pipeline_fn)
             if not g2.passed:
@@ -383,6 +390,30 @@ def run_multidomain_feature_loop(
         for f in added_features
     ]
 
+    # Cohort sliced evaluation (when domain_slices.parquet is present)
+    sliced_evaluation: dict[str, Any] | None = None
+    slices_file = dataset_dir / "domain_slices.parquet"
+    if slices_file.exists():
+        slice_raw = pd.read_parquet(slices_file)
+        slice_frame_all = build_slice_frame(bundle.spine_df, slice_raw)
+        # Evaluate on out-of-sample Meta-Val + last Dev validation fold
+        eval_idx = splits.meta_val_df.index.union(va_last.index)
+        x_eval_s, _ = build_fold_feature_matrices(bundle, eval_idx, eval_idx, current_features)
+        p_eval_cand = clf_final.predict_proba(x_eval_s)[:, 1]
+        p_eval_champ = score_champion_model(
+            bundle.stateless_features_df.loc[eval_idx, NG_A_BASELINE_20_FEATURES],
+            profile,
+        )
+        y_eval_s = bundle.spine_df.loc[eval_idx, label_col].to_numpy(dtype=np.int64)
+        eval_dims = [d for d in ALL_13_SLICE_DIMS if d != "post_loan_rating"]
+        sliced_evaluation = evaluate_by_slices(
+            y_true=y_eval_s,
+            y_prob_cand=p_eval_cand,
+            slice_df=slice_frame_all.loc[eval_idx],
+            slice_dims=eval_dims,
+            y_prob_champ=p_eval_champ,
+        )
+
     summary = {
         "passed": parity.passed,
         "run_id": run_id,
@@ -399,6 +430,7 @@ def run_multidomain_feature_loop(
         "meta_val_probe": meta_metrics,
         "kept_new_features": added_features,
         "tier2_requirements": tier2_requirements,
+        "sliced_evaluation": sliced_evaluation,
         "parity": parity.to_dict(),
         "rounds": round_logs,
         "artifacts": {

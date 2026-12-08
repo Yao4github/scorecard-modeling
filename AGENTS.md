@@ -29,8 +29,10 @@
    - **全栈语义同步（只读）**：从 `../XYCLoan` Java Entity 与 `../app-android` Kotlin 采集器解析 `<表名>.<字段名>`、30 键手势 JSON 与设备字典结构，生成 `profiles/catalog_<card>_enriched.json` 与 `skills/<card>_multidomain_schema.md`。
 2. `uv run sc-model extract --profile <card> --domains all`
    - **分域 PIT 只读抽数**：先强制过 Gate 1 AST 检查，再通过环境变量连接只读库抽取 `spine.parquet` + 分域 `domain_*.parquet`。
-3. `uv run sc-model eda --profile <card> [--dataset-dir <dir>]`
-   - **多域自动数据剖析**：统计各域月度 PIT 覆盖率、JSON 键覆盖率、单变量 IV/KS/PSI 排行并生成挖掘假设清单。
+3. `uv run sc-model eda --profile <card> [--dataset-dir <dir>] [--slice-by all|dim1,dim2]`
+   - **多域自动数据剖析**：统计各域月度 PIT 覆盖率、JSON 键覆盖率、单变量 IV/KS/PSI 排行并生成挖掘假设清单；若存在 `domain_slices.parquet` 同步输出 13 维切片分析。
+4. `uv run sc-model slice-mine --profile <card> [--dataset-dir <dir>] [--slice-by all]`
+   - **13 维 Cohort 分类挖掘与贷后归因**：输出分群坏账率概览、切片特征 IV 异质性矩阵、贷前优×贷后劣误放归因 Top 特征及 `sliced_iv_heatmap.png`（严格禁止 `post_loan_rating` / `in_loan_rating` / 内部旧评级进入训练特征）。
 4. `uv run sc-model mine-loop --profile <card> [--domains crc,device,fcr,location]`
    - **多域自动化特征挖掘 Agent Loop**：按“CRC → 设备 App/手势/环境/图谱 → FCR → 定位 → Fold WoE”批队列自动跑通 Gate 2/3/4/5，产出累积最优 `model_meta.json` 与 Tier-1/Tier-2 上线清单。
 5. `uv run sc-model pit-lint --profile <card> [--domains all]`

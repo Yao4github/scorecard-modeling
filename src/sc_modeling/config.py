@@ -63,6 +63,14 @@ class CardProfile:
         return dict(self.raw.get("code_sources", {}))
 
     @property
+    def slice_dimensions(self) -> dict[str, dict[str, Any]]:
+        return dict(self.raw.get("slice_dimensions", {}))
+
+    @property
+    def slice_only_forbidden_in_features(self) -> set[str]:
+        return set(self.raw.get("slice_only_forbidden_in_features", []))
+
+    @property
     def predictor_path(self) -> Path:
         return (self.project_root / "../scorecard-ng/app/algorithm/risk_score_predictor.py").resolve()
 

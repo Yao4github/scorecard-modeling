@@ -12,6 +12,7 @@ from typing import Any
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
+from scipy.stats import ks_2samp
 from sklearn.metrics import roc_auc_score
 
 from features.ng_a_transforms import (
@@ -50,16 +51,14 @@ class TimeSplitBundle:
 
 
 def compute_ks(y_true: np.ndarray, y_prob: np.ndarray) -> float:
-    """Compute Kolmogorov-Smirnov (KS) statistic for binary risk scores."""
+    """Compute exact two-sample Kolmogorov-Smirnov (KS) statistic handling ties properly."""
     y = np.asarray(y_true, dtype=np.int64)
     p = np.asarray(y_prob, dtype=np.float64)
-    if (y == 1).sum() == 0 or (y == 0).sum() == 0:
+    pos = p[y == 1]
+    neg = p[y == 0]
+    if len(pos) == 0 or len(neg) == 0:
         return 0.0
-    order = np.argsort(-p)
-    y_sorted = y[order]
-    cum_bad = np.cumsum(y_sorted == 1) / float((y == 1).sum())
-    cum_good = np.cumsum(y_sorted == 0) / float((y == 0).sum())
-    return float(np.max(np.abs(cum_bad - cum_good)))
+    return float(ks_2samp(pos, neg).statistic)
 
 
 def compute_metrics(y_true: np.ndarray, y_prob: np.ndarray) -> dict[str, float]:

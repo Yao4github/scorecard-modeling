@@ -27,3 +27,4 @@
 - **`device`** (`Tier-2`, `one_to_one`): Pre-order device risk scalars, JSON payloads (app_list, gesture, wifi, hooks), app features, legacy phone device
 - **`fcr`** (`Tier-2`, `one_to_one`): FirstCentral credit report, account summary & guarantor counts
 - **`location`** (`Tier-2`, `one_to_many`): Pre-order user_location_record GPS & H3 history
+- **`slices`** (`Analysis-Only`, `one_to_one`): 13-dimension cohort slicing & post-loan attribution frame (NEVER enter training features)

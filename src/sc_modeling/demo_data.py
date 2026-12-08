@@ -401,6 +401,51 @@ def generate_ng_a_multidomain_demo(
             )
     pd.DataFrame(loc_rows).to_parquet(output_dir / "domain_location.parquet", index=False)
 
+    # 7. domain_slices.parquet (13 business cohort dimensions + post-loan attribution)
+    # Assign realistic MOB cohorts where 0d_instant amplifies device/gesture fraud risk
+    mob_choices = rng.choice([0, 3, 15, 45, 140], size=n, p=[0.28, 0.20, 0.18, 0.16, 0.18])
+    instant_boost = np.where(mob_choices == 0, 1.35 * fraud_latent, 0.0)
+    adj_logit = md_logit + instant_boost
+    adj_prob = 1.0 / (1.0 + np.exp(-adj_logit))
+    adj_label = rng.binomial(1, adj_prob).astype(np.int64)
+    spine["label_bad"] = adj_label
+    spine.to_parquet(output_dir / "spine.parquet", index=False)
+
+    pre_ratings = np.where(
+        crc_signal < -0.5,
+        "A",
+        np.where(crc_signal < 0.2, "B", np.where(crc_signal < 0.9, "C", "D")),
+    )
+    in_ratings = rng.choice(["V1", "V2", "V3", "V4"], size=n, p=[0.40, 0.30, 0.20, 0.10])
+    post_ratings = np.where(
+        adj_label == 1,
+        np.where((fraud_latent > 0.4) | (mob_choices == 0), "SEVERE_BAD", "MILD_BAD"),
+        np.where(rng.random(n) < 0.75, "GOOD", "COOPERATIVE"),
+    )
+    slices_df = pd.DataFrame(
+        {
+            "order_id": spine["order_id"],
+            "is_first": 1,
+            "product_id": rng.choice([200001, 200002, 200004], size=n, p=[0.50, 0.35, 0.15]),
+            "product_period": rng.choice([7, 14, 30], size=n, p=[0.45, 0.40, 0.15]),
+            "app_package": rng.choice(
+                ["com.e4moni.ng", "com.e4moni.lite", "com.kashplus.ng"],
+                size=n,
+                p=[0.55, 0.25, 0.20],
+            ),
+            "repay_count": 0,
+            "active_loan_cnt": rng.choice([0, 1, 2, 3], size=n, p=[0.60, 0.22, 0.12, 0.06]),
+            "active_loan_amt": rng.choice([0.0, 25000.0, 85000.0, 210000.0], size=n, p=[0.60, 0.20, 0.12, 0.08]),
+            "reg_mob_days": mob_choices,
+            "admin_area": rng.choice(["Lagos", "Abuja", "Oyo", "Kano", "Rivers"], size=n, p=[0.38, 0.22, 0.16, 0.14, 0.10]),
+            "age": np.round(crc_full["days_since_birth"].to_numpy(dtype=np.float64) / 365.25, 1),
+            "pre_loan_rating": pre_ratings,
+            "in_loan_rating": in_ratings,
+            "post_loan_rating": post_ratings,
+        }
+    )
+    slices_df.to_parquet(output_dir / "domain_slices.parquet", index=False)
+
     manifest = {
         "card_id": "ng_a_card",
         "synthetic_demo": True,
@@ -410,6 +455,7 @@ def generate_ng_a_multidomain_demo(
             "device": {"rows": len(device_df)},
             "fcr": {"rows": len(fcr_df)},
             "location": {"rows": len(loc_rows)},
+            "slices": {"rows": len(slices_df)},
         },
     }
     (output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

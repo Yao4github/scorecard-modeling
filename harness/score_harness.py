@@ -18,10 +18,11 @@ from sc_modeling.gates.leakage_sentinel import run_fit_transform_sentinel
 from sc_modeling.gates.parity_gate import verify_model_parity
 from sc_modeling.miners.pit_graph_miner import mine_pit_graph_features
 from sc_modeling.pit.sql_lint import lint_pit_sql
+from sc_modeling.slicing.cohort_slicer import check_slice_feature_guard
 
 
 def run_all_traps() -> dict[str, Any]:
-    """Run all 8 mandatory leakage/polarity trap checks and report interception rate."""
+    """Run all 9 mandatory leakage/polarity trap checks and report interception rate."""
     profile = load_profile("ng_a_card")
     traps: list[dict[str, Any]] = []
 
@@ -198,6 +199,29 @@ def run_all_traps() -> dict[str, Any]:
             "trap": "trap_8_device_detail_order_success_and_missing_pit",
             "intercepted": not r8.passed,
             "rules": [v["rule"] for v in r8.violations],
+        }
+    )
+
+    # Trap 9: Attempting to pass post_loan_rating / in_loan_rating as features + collection_record in training SQL
+    guard_res = check_slice_feature_guard(
+        ["feat_no_legal_action_rate", "post_loan_rating", "in_loan_rating"],
+        profile,
+    )
+    sql_trap9 = """
+    SELECT oa.id AS order_id, cr.collection_status,
+           CASE WHEN COALESCE(oa.overdue_days, 0) >= 7 THEN 1 ELSE 0 END AS label_bad
+    FROM order_apply AS oa
+    LEFT JOIN collection_record AS cr
+      ON cr.order_id = oa.id AND cr.create_time < oa.create_time
+    WHERE oa.tenant_id = 9
+    """
+    r9_sql = lint_pit_sql(sql_trap9, profile)
+    traps.append(
+        {
+            "trap": "trap_9_post_loan_rating_and_collection_in_training",
+            "intercepted": (not guard_res["passed"]) and (not r9_sql.passed),
+            "blocked_columns": guard_res["blocked_columns"],
+            "sql_rules": [v["rule"] for v in r9_sql.violations],
         }
     )
 

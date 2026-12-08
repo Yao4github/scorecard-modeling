@@ -78,13 +78,23 @@ def _has_pit_time_predicate(
     return False
 
 
-def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
+def lint_pit_sql(
+    sql_text: str,
+    profile: CardProfile,
+    *,
+    extra_allowed_tables: set[str] | None = None,
+    allow_post_loan_attribution: bool = False,
+) -> LintResult:
     """Parse SQL with sqlglot and enforce table whitelist, forbidden columns, and PIT joins."""
     violations: list[dict[str, str]] = []
     parsed = sqlglot.parse_one(sql_text, read="mysql")
 
     alias_map = _build_alias_map(parsed)
     tables_found = sorted({tbl.name for tbl in parsed.find_all(exp.Table) if tbl.name})
+
+    allowed_tables = set(profile.allowed_tables)
+    if extra_allowed_tables:
+        allowed_tables |= extra_allowed_tables
 
     # 1. Table whitelist and cross-country blacklist
     for tname in tables_found:
@@ -95,7 +105,7 @@ def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
                     "detail": f"Table `{tname}` is explicitly forbidden for {profile.card_id}.",
                 }
             )
-        elif tname not in profile.allowed_tables:
+        elif tname not in allowed_tables:
             violations.append(
                 {
                     "rule": "UNLISTED_TABLE",
@@ -112,6 +122,11 @@ def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
 
     # Identify SELECT projections that define label or allowed maturity filter
     allowed_post_cols_in_label = {overdue_days_col, due_date_col}
+    if allow_post_loan_attribution:
+        allowed_post_cols_in_label |= {
+            "order_apply.last_refund_time",
+            "order_apply.overdue_days",
+        }
     columns_checked: set[str] = set()
 
     # Check SELECT expressions individually
@@ -123,6 +138,8 @@ def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
                 columns_checked.add(canon)
                 if canon in profile.forbidden_feature_columns:
                     if proj_alias == label_col and canon in allowed_post_cols_in_label:
+                        continue
+                    if allow_post_loan_attribution and canon in allowed_post_cols_in_label:
                         continue
                     violations.append(
                         {
@@ -204,10 +221,21 @@ def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
     )
 
 
-def lint_pit_sql_file(sql_path: Path, profile: CardProfile) -> LintResult:
+def lint_pit_sql_file(
+    sql_path: Path,
+    profile: CardProfile,
+    *,
+    extra_allowed_tables: set[str] | None = None,
+    allow_post_loan_attribution: bool = False,
+) -> LintResult:
     """Read SQL file from disk and run PIT AST lint."""
     sql_text = sql_path.read_text(encoding="utf-8")
-    return lint_pit_sql(sql_text, profile)
+    return lint_pit_sql(
+        sql_text,
+        profile,
+        extra_allowed_tables=extra_allowed_tables,
+        allow_post_loan_attribution=allow_post_loan_attribution,
+    )
 
 
 def lint_all_domain_sqls(
@@ -233,8 +261,20 @@ def lint_all_domain_sqls(
             }
             all_passed = False
             continue
-        sql_path = (profile.project_root / domain_cfg[name]["sql_path"]).resolve()
-        res = lint_pit_sql_file(sql_path, profile)
+        dom_meta = domain_cfg[name]
+        allow_post = bool(dom_meta.get("allow_post_loan_attribution", False))
+        extra_tbls = (
+            {"order_extra", "user_base_info", "user_extra", "collection_record"}
+            if allow_post
+            else None
+        )
+        sql_path = (profile.project_root / dom_meta["sql_path"]).resolve()
+        res = lint_pit_sql_file(
+            sql_path,
+            profile,
+            extra_allowed_tables=extra_tbls,
+            allow_post_loan_attribution=allow_post,
+        )
         results[name] = res.to_dict()
         if not res.passed:
             all_passed = False
