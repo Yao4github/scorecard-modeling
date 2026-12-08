@@ -171,8 +171,9 @@ def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
                 }
             )
 
-    # 4. Device risk ORDER_SUCCESS prohibition for A-Card
-    if "device_risk_record" in tables_found:
+    # 4. Device risk ORDER_SUCCESS prohibition for A-Card across all device_tables
+    device_tables = set(profile.pit_rules.get("device_tables", ["device_risk_record"]))
+    if device_tables.intersection(tables_found):
         forbidden_literals = set(profile.pit_rules.get("forbidden_string_literals_with_device_risk", []))
         for lit in parsed.find_all(exp.Literal):
             if lit.is_string and lit.this in forbidden_literals:
@@ -180,8 +181,8 @@ def lint_pit_sql(sql_text: str, profile: CardProfile) -> LintResult:
                     {
                         "rule": "FORBIDDEN_DEVICE_RISK_STEP",
                         "detail": (
-                            f"String literal `{lit.this}` is forbidden when querying `device_risk_record` "
-                            f"for {profile.card_id}."
+                            f"String literal `{lit.this}` is forbidden when querying device tables "
+                            f"{sorted(device_tables.intersection(tables_found))} for {profile.card_id}."
                         ),
                     }
                 )
@@ -207,3 +208,35 @@ def lint_pit_sql_file(sql_path: Path, profile: CardProfile) -> LintResult:
     """Read SQL file from disk and run PIT AST lint."""
     sql_text = sql_path.read_text(encoding="utf-8")
     return lint_pit_sql(sql_text, profile)
+
+
+def lint_all_domain_sqls(
+    profile: CardProfile,
+    domains: list[str] | None = None,
+) -> dict[str, Any]:
+    """Lint all or selected domain PIT SQL files declared in the profile."""
+    domain_cfg = profile.domains
+    if not domain_cfg:
+        res = lint_pit_sql_file(profile.pit_sql_path, profile)
+        return {"passed": res.passed, "domains": {"default": res.to_dict()}}
+
+    target_domains = domains or list(domain_cfg.keys())
+    results: dict[str, Any] = {}
+    all_passed = True
+    for name in target_domains:
+        if name not in domain_cfg:
+            results[name] = {
+                "passed": False,
+                "violations": [{"rule": "UNKNOWN_DOMAIN", "detail": f"Domain `{name}` not configured in profile"}],
+                "tables_found": [],
+                "columns_checked": [],
+            }
+            all_passed = False
+            continue
+        sql_path = (profile.project_root / domain_cfg[name]["sql_path"]).resolve()
+        res = lint_pit_sql_file(sql_path, profile)
+        results[name] = res.to_dict()
+        if not res.passed:
+            all_passed = False
+
+    return {"passed": all_passed, "domains": results}

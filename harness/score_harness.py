@@ -1,4 +1,4 @@
-"""Layer 4: Scoring the Harness with 6 synthetic leakage & polarity traps."""
+"""Layer 4: Scoring the Harness with 8 synthetic leakage & polarity traps."""
 
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ from sc_modeling.demo_data import generate_ng_a_demo_dataset
 from sc_modeling.gates.keep_drop_oracle import evaluate_round
 from sc_modeling.gates.leakage_sentinel import run_fit_transform_sentinel
 from sc_modeling.gates.parity_gate import verify_model_parity
+from sc_modeling.miners.pit_graph_miner import mine_pit_graph_features
 from sc_modeling.pit.sql_lint import lint_pit_sql
 
 
 def run_all_traps() -> dict[str, Any]:
-    """Run all 6 mandatory leakage/polarity trap checks and report interception rate."""
+    """Run all 8 mandatory leakage/polarity trap checks and report interception rate."""
     profile = load_profile("ng_a_card")
     traps: list[dict[str, Any]] = []
 
@@ -121,12 +122,10 @@ def run_all_traps() -> dict[str, Any]:
         }
     )
 
-    # Trap 6: Inverted target_polarity (`good_is_1` mislabeled as `bad_is_1`)
-    # Train a quick baseline artifact if needed, then flip target_polarity in a copy
+    # Trap 6: Inverted target_polarity (`good_is_1` mislabeled on `bad_is_1` trees)
     eval_res = evaluate_round(df, profile, candidate_names=[], run_id="harness_trap6")
     orig_meta_path = Path(eval_res["artifacts"]["model_meta_path"])
     meta_dict = json.loads(orig_meta_path.read_text(encoding="utf-8"))
-    # Deliberately flip polarity label to wrong direction
     meta_dict["target_polarity"] = "good_is_1"
     bad_meta_path = orig_meta_path.parent / "inverted_polarity_meta.json"
     bad_meta_path.write_text(json.dumps(meta_dict, ensure_ascii=False), encoding="utf-8")
@@ -144,6 +143,61 @@ def run_all_traps() -> dict[str, Any]:
             "trap": "trap_6_inverted_target_polarity",
             "intercepted": not r6.passed,
             "violations": r6.violations,
+        }
+    )
+
+    # Trap 7: Global groupby device graph leakage vs safe PIT graph miner
+    graph_df = pd.DataFrame(
+        {
+            "anchor_time": pd.date_range("2026-01-01", periods=30, freq="D"),
+            "user_id": [100 + i for i in range(30)],
+            "user_uniq_id": [float(i % 4) for i in range(30)],
+        }
+    )
+    g_tr_raw = graph_df.iloc[:20].copy()
+    g_va_raw = graph_df.iloc[20:].copy()
+
+    def _leaky_graph_pipeline(tr: pd.DataFrame, va: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        comb = pd.concat([tr, va], ignore_index=True)
+        # Uses future rows + numeric mean across train+val -> leaks when val is perturbed
+        cluster_stat = comb.groupby("user_uniq_id")["user_uniq_id"].transform("sum")
+        return (
+            pd.DataFrame({"leaked_cluster": cluster_stat.iloc[: len(tr)].to_numpy()}),
+            pd.DataFrame({"leaked_cluster": cluster_stat.iloc[len(tr) :].to_numpy()}),
+        )
+
+    r7_leak = run_fit_transform_sentinel(g_tr_raw, g_va_raw, _leaky_graph_pipeline)
+    r7_safe = run_fit_transform_sentinel(
+        g_tr_raw,
+        g_va_raw,
+        lambda tr, va: mine_pit_graph_features(tr, va, window_days=30),  # type: ignore[arg-type,return-value]
+    )
+    traps.append(
+        {
+            "trap": "trap_7_pit_graph_leakage_vs_safe",
+            "intercepted": (not r7_leak["passed"]) and r7_safe["passed"],
+            "leaky_blocked": not r7_leak["passed"],
+            "pit_graph_safe_passed": r7_safe["passed"],
+        }
+    )
+
+    # Trap 8: device_risk_detail / device_app_feature ORDER_SUCCESS & missing PIT predicate
+    sql_trap8 = """
+    SELECT oa.id AS order_id, dd.app_list_json, daf.loan_app_cnt,
+           CASE WHEN COALESCE(oa.overdue_days, 0) >= 7 THEN 1 ELSE 0 END AS label_bad
+    FROM order_apply AS oa
+    LEFT JOIN device_risk_detail AS dd
+      ON dd.apply_id = oa.id AND dd.step = 'ORDER_SUCCESS'
+    LEFT JOIN device_app_feature AS daf
+      ON daf.apply_id = oa.id
+    WHERE oa.tenant_id = 9
+    """
+    r8 = lint_pit_sql(sql_trap8, profile)
+    traps.append(
+        {
+            "trap": "trap_8_device_detail_order_success_and_missing_pit",
+            "intercepted": not r8.passed,
+            "rules": [v["rule"] for v in r8.violations],
         }
     )
 

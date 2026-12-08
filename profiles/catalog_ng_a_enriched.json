@@ -1,0 +1,2540 @@
+{
+  "card_id": "ng_a_card",
+  "domains": {
+    "spine": {
+      "sql_path": "data/pit_sql/ng_a/spine.sql",
+      "tier": "Tier-1",
+      "join_key": "order_id",
+      "granularity": "one_to_one",
+      "description": "First-loan mature sample spine (order_apply + label_bad)"
+    },
+    "crc": {
+      "sql_path": "data/pit_sql/ng_a/domain_crc.sql",
+      "tier": "Tier-1",
+      "join_key": "order_id",
+      "granularity": "one_to_one",
+      "description": "CRC bureau aggregated features & report status"
+    },
+    "device": {
+      "sql_path": "data/pit_sql/ng_a/domain_device.sql",
+      "tier": "Tier-2",
+      "join_key": "order_id",
+      "granularity": "one_to_one",
+      "description": "Pre-order device risk scalars, JSON payloads (app_list, gesture, wifi, hooks), app features, legacy phone device"
+    },
+    "fcr": {
+      "sql_path": "data/pit_sql/ng_a/domain_fcr.sql",
+      "tier": "Tier-2",
+      "join_key": "order_id",
+      "granularity": "one_to_one",
+      "description": "FirstCentral credit report, account summary & guarantor counts"
+    },
+    "location": {
+      "sql_path": "data/pit_sql/ng_a/domain_location.sql",
+      "tier": "Tier-2",
+      "join_key": "order_id",
+      "granularity": "one_to_many",
+      "description": "Pre-order user_location_record GPS & H3 history"
+    }
+  },
+  "entities": {
+    "device_risk_record": {
+      "table_name": "device_risk_record",
+      "description": "设备风控主记录实体",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/device/DeviceRiskRecordEntity.java",
+      "field_count": 104,
+      "fields": [
+        {
+          "canonical": "device_risk_record.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "主键ID"
+        },
+        {
+          "canonical": "device_risk_record.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "用户ID"
+        },
+        {
+          "canonical": "device_risk_record.device_id",
+          "column": "device_id",
+          "java_field": "deviceId",
+          "java_type": "String",
+          "description": "网易设备指纹"
+        },
+        {
+          "canonical": "device_risk_record.apply_id",
+          "column": "apply_id",
+          "java_field": "applyId",
+          "java_type": "String",
+          "description": "申请ID / 进件编号"
+        },
+        {
+          "canonical": "device_risk_record.step",
+          "column": "step",
+          "java_field": "step",
+          "java_type": "String",
+          "description": "上报业务节点"
+        },
+        {
+          "canonical": "device_risk_record.category",
+          "column": "category",
+          "java_field": "category",
+          "java_type": "String",
+          "description": "业务分类"
+        },
+        {
+          "canonical": "device_risk_record.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID"
+        },
+        {
+          "canonical": "device_risk_record.app_user_id",
+          "column": "app_user_id",
+          "java_field": "appUserId",
+          "java_type": "Long",
+          "description": "当前应用在手机系统上的一个标识id"
+        },
+        {
+          "canonical": "device_risk_record.user_uniq_id",
+          "column": "user_uniq_id",
+          "java_field": "userUniqId",
+          "java_type": "String",
+          "description": "自研综合单机设备唯一ID"
+        },
+        {
+          "canonical": "device_risk_record.user_uniq_accno",
+          "column": "user_uniq_accno",
+          "java_field": "userUniqAccno",
+          "java_type": "String",
+          "description": "用户账号维度唯一指纹"
+        },
+        {
+          "canonical": "device_risk_record.user_uniq_hardw",
+          "column": "user_uniq_hardw",
+          "java_field": "userUniqHardw",
+          "java_type": "String",
+          "description": "硬件维度唯一指纹"
+        },
+        {
+          "canonical": "device_risk_record.android_id",
+          "column": "android_id",
+          "java_field": "androidId",
+          "java_type": "String",
+          "description": "Android ID"
+        },
+        {
+          "canonical": "device_risk_record.widevine_id",
+          "column": "widevine_id",
+          "java_field": "widevineId",
+          "java_type": "String",
+          "description": "DRM Widevine ID"
+        },
+        {
+          "canonical": "device_risk_record.device_account_info",
+          "column": "device_account_info",
+          "java_field": "deviceAccountInfo",
+          "java_type": "String",
+          "description": "手机账号信息"
+        },
+        {
+          "canonical": "device_risk_record.is_rooted",
+          "column": "is_rooted",
+          "java_field": "isRooted",
+          "java_type": "Boolean",
+          "description": "是否已 Root"
+        },
+        {
+          "canonical": "device_risk_record.is_emulator",
+          "column": "is_emulator",
+          "java_field": "isEmulator",
+          "java_type": "Boolean",
+          "description": "是否为模拟器"
+        },
+        {
+          "canonical": "device_risk_record.is_hooked",
+          "column": "is_hooked",
+          "java_field": "isHooked",
+          "java_type": "Boolean",
+          "description": "是否被 Hook"
+        },
+        {
+          "canonical": "device_risk_record.is_virtual_app",
+          "column": "is_virtual_app",
+          "java_field": "isVirtualApp",
+          "java_type": "Boolean",
+          "description": "是否处于多开/分身虚拟环境"
+        },
+        {
+          "canonical": "device_risk_record.is_vpn_active",
+          "column": "is_vpn_active",
+          "java_field": "isVpnActive",
+          "java_type": "Boolean",
+          "description": "是否开启了 VPN"
+        },
+        {
+          "canonical": "device_risk_record.http_proxy",
+          "column": "http_proxy",
+          "java_field": "httpProxy",
+          "java_type": "String",
+          "description": "HTTP 代理地址"
+        },
+        {
+          "canonical": "device_risk_record.is_mock_settings_on",
+          "column": "is_mock_settings_on",
+          "java_field": "isMockSettingsOn",
+          "java_type": "Boolean",
+          "description": "是否开启了模拟位置"
+        },
+        {
+          "canonical": "device_risk_record.is_usb_setting_on",
+          "column": "is_usb_setting_on",
+          "java_field": "isUsbSettingOn",
+          "java_type": "Boolean",
+          "description": "是否开启了 USB 调试"
+        },
+        {
+          "canonical": "device_risk_record.is_debugger_attached",
+          "column": "is_debugger_attached",
+          "java_field": "isDebuggerAttached",
+          "java_type": "Boolean",
+          "description": "是否挂载了调试器"
+        },
+        {
+          "canonical": "device_risk_record.is_ro_debuggable",
+          "column": "is_ro_debuggable",
+          "java_field": "isRoDebuggable",
+          "java_type": "Boolean",
+          "description": "系统是否处于调试模式"
+        },
+        {
+          "canonical": "device_risk_record.is_bootloader_unlocked",
+          "column": "is_bootloader_unlocked",
+          "java_field": "isBootloaderUnlocked",
+          "java_type": "Boolean",
+          "description": "引导加载程序是否已解锁"
+        },
+        {
+          "canonical": "device_risk_record.is_screen_captured",
+          "column": "is_screen_captured",
+          "java_field": "isScreenCaptured",
+          "java_type": "Boolean",
+          "description": "是否处于投屏/录屏状态"
+        },
+        {
+          "canonical": "device_risk_record.is_keyguard_secure",
+          "column": "is_keyguard_secure",
+          "java_field": "isKeyguardSecure",
+          "java_type": "Boolean",
+          "description": "是否设置了锁屏密码保护"
+        },
+        {
+          "canonical": "device_risk_record.keystore_security_level",
+          "column": "keystore_security_level",
+          "java_field": "keystoreSecurityLevel",
+          "java_type": "String",
+          "description": "安全密钥库级别"
+        },
+        {
+          "canonical": "device_risk_record.verified_boot_state",
+          "column": "verified_boot_state",
+          "java_field": "verifiedBootState",
+          "java_type": "String",
+          "description": "系统启动安全验证状态"
+        },
+        {
+          "canonical": "device_risk_record.biometric_state",
+          "column": "biometric_state",
+          "java_field": "biometricState",
+          "java_type": "String",
+          "description": "生物识别状态"
+        },
+        {
+          "canonical": "device_risk_record.selinux_state",
+          "column": "selinux_state",
+          "java_field": "selinuxState",
+          "java_type": "String",
+          "description": "SELinux 状态"
+        },
+        {
+          "canonical": "device_risk_record.safetynet",
+          "column": "safetynet",
+          "java_field": "safetynet",
+          "java_type": "String",
+          "description": "SafetyNet 结果"
+        },
+        {
+          "canonical": "device_risk_record.brand",
+          "column": "brand",
+          "java_field": "brand",
+          "java_type": "String",
+          "description": "设备品牌"
+        },
+        {
+          "canonical": "device_risk_record.device_manufacturer",
+          "column": "device_manufacturer",
+          "java_field": "deviceManufacturer",
+          "java_type": "String",
+          "description": "设备制造商"
+        },
+        {
+          "canonical": "device_risk_record.device",
+          "column": "device",
+          "java_field": "device",
+          "java_type": "String",
+          "description": "设备型号"
+        },
+        {
+          "canonical": "device_risk_record.product",
+          "column": "product",
+          "java_field": "product",
+          "java_type": "String",
+          "description": "产品代号"
+        },
+        {
+          "canonical": "device_risk_record.board",
+          "column": "board",
+          "java_field": "board",
+          "java_type": "String",
+          "description": "主板型号"
+        },
+        {
+          "canonical": "device_risk_record.os",
+          "column": "os",
+          "java_field": "os",
+          "java_type": "String",
+          "description": "操作系统信息"
+        },
+        {
+          "canonical": "device_risk_record.build_fingerprint",
+          "column": "build_fingerprint",
+          "java_field": "buildFingerprint",
+          "java_type": "String",
+          "description": "系统构建指纹"
+        },
+        {
+          "canonical": "device_risk_record.build_tags",
+          "column": "build_tags",
+          "java_field": "buildTags",
+          "java_type": "String",
+          "description": "系统编译标签"
+        },
+        {
+          "canonical": "device_risk_record.security_patch",
+          "column": "security_patch",
+          "java_field": "securityPatch",
+          "java_type": "String",
+          "description": "安全补丁日期"
+        },
+        {
+          "canonical": "device_risk_record.radio_version",
+          "column": "radio_version",
+          "java_field": "radioVersion",
+          "java_type": "String",
+          "description": "基带固件版本"
+        },
+        {
+          "canonical": "device_risk_record.first_use_estimate_time",
+          "column": "first_use_estimate_time",
+          "java_field": "firstUseEstimateTime",
+          "java_type": "Long",
+          "description": "首次预估使用时间戳（毫秒）"
+        },
+        {
+          "canonical": "device_risk_record.device_screen",
+          "column": "device_screen",
+          "java_field": "deviceScreen",
+          "java_type": "String",
+          "description": "设备屏幕分辨率"
+        },
+        {
+          "canonical": "device_risk_record.screen_dpi",
+          "column": "screen_dpi",
+          "java_field": "screenDpi",
+          "java_type": "Integer",
+          "description": "屏幕像素密度 DPI"
+        },
+        {
+          "canonical": "device_risk_record.screen_refresh_rate",
+          "column": "screen_refresh_rate",
+          "java_field": "screenRefreshRate",
+          "java_type": "Double",
+          "description": "屏幕刷新率"
+        },
+        {
+          "canonical": "device_risk_record.screen_brightness",
+          "column": "screen_brightness",
+          "java_field": "screenBrightness",
+          "java_type": "Integer",
+          "description": "屏幕亮度"
+        },
+        {
+          "canonical": "device_risk_record.is_brightness_auto",
+          "column": "is_brightness_auto",
+          "java_field": "isBrightnessAuto",
+          "java_type": "Boolean",
+          "description": "是否开启自动亮度"
+        },
+        {
+          "canonical": "device_risk_record.extra_display_count",
+          "column": "extra_display_count",
+          "java_field": "extraDisplayCount",
+          "java_type": "Integer",
+          "description": "外接显示器数量"
+        },
+        {
+          "canonical": "device_risk_record.camera_count",
+          "column": "camera_count",
+          "java_field": "cameraCount",
+          "java_type": "Integer",
+          "description": "摄像头数量"
+        },
+        {
+          "canonical": "device_risk_record.has_camera_flash",
+          "column": "has_camera_flash",
+          "java_field": "hasCameraFlash",
+          "java_type": "Boolean",
+          "description": "是否具备相机闪光灯"
+        },
+        {
+          "canonical": "device_risk_record.support_nfc",
+          "column": "support_nfc",
+          "java_field": "supportNfc",
+          "java_type": "Boolean",
+          "description": "是否支持 NFC"
+        },
+        {
+          "canonical": "device_risk_record.cpu_num",
+          "column": "cpu_num",
+          "java_field": "cpuNum",
+          "java_type": "Integer",
+          "description": "CPU 核心数"
+        },
+        {
+          "canonical": "device_risk_record.cpu_temp",
+          "column": "cpu_temp",
+          "java_field": "cpuTemp",
+          "java_type": "Double",
+          "description": "CPU 温度"
+        },
+        {
+          "canonical": "device_risk_record.gl_renderer",
+          "column": "gl_renderer",
+          "java_field": "glRenderer",
+          "java_type": "String",
+          "description": "GPU 渲染器名称"
+        },
+        {
+          "canonical": "device_risk_record.gl_vendor",
+          "column": "gl_vendor",
+          "java_field": "glVendor",
+          "java_type": "String",
+          "description": "GPU 供应商"
+        },
+        {
+          "canonical": "device_risk_record.battery_level",
+          "column": "battery_level",
+          "java_field": "batteryLevel",
+          "java_type": "Integer",
+          "description": "当前电量百分比"
+        },
+        {
+          "canonical": "device_risk_record.battery_max",
+          "column": "battery_max",
+          "java_field": "batteryMax",
+          "java_type": "Integer",
+          "description": "最大电量百分比"
+        },
+        {
+          "canonical": "device_risk_record.battery_health",
+          "column": "battery_health",
+          "java_field": "batteryHealth",
+          "java_type": "Integer",
+          "description": "电池健康状态"
+        },
+        {
+          "canonical": "device_risk_record.battery_status",
+          "column": "battery_status",
+          "java_field": "batteryStatus",
+          "java_type": "Integer",
+          "description": "电池充电状态"
+        },
+        {
+          "canonical": "device_risk_record.charger_type",
+          "column": "charger_type",
+          "java_field": "chargerType",
+          "java_type": "String",
+          "description": "充电器接入类型"
+        },
+        {
+          "canonical": "device_risk_record.battery_temp",
+          "column": "battery_temp",
+          "java_field": "batteryTemp",
+          "java_type": "Double",
+          "description": "电池温度"
+        },
+        {
+          "canonical": "device_risk_record.battery_count",
+          "column": "battery_count",
+          "java_field": "batteryCount",
+          "java_type": "Integer",
+          "description": "电池循环充电次数"
+        },
+        {
+          "canonical": "device_risk_record.net_ipv4",
+          "column": "net_ipv4",
+          "java_field": "netIpv4",
+          "java_type": "String",
+          "description": "内网 IPv4 地址"
+        },
+        {
+          "canonical": "device_risk_record.net_ipv6",
+          "column": "net_ipv6",
+          "java_field": "netIpv6",
+          "java_type": "String",
+          "description": "内网 IPv6 地址"
+        },
+        {
+          "canonical": "device_risk_record.ip_address",
+          "column": "ip_address",
+          "java_field": "ipAddress",
+          "java_type": "String",
+          "description": "ip地址, 网关解析后ip地址"
+        },
+        {
+          "canonical": "device_risk_record.network_type",
+          "column": "network_type",
+          "java_field": "networkType",
+          "java_type": "String",
+          "description": "当前网络连接类型"
+        },
+        {
+          "canonical": "device_risk_record.network_country_iso",
+          "column": "network_country_iso",
+          "java_field": "networkCountryIso",
+          "java_type": "String",
+          "description": "网络注册国家码"
+        },
+        {
+          "canonical": "device_risk_record.is_network_roaming",
+          "column": "is_network_roaming",
+          "java_field": "isNetworkRoaming",
+          "java_type": "Boolean",
+          "description": "是否处于漫游状态"
+        },
+        {
+          "canonical": "device_risk_record.cellular_signal",
+          "column": "cellular_signal",
+          "java_field": "cellularSignal",
+          "java_type": "Integer",
+          "description": "蜂窝信号强度"
+        },
+        {
+          "canonical": "device_risk_record.phone_count",
+          "column": "phone_count",
+          "java_field": "phoneCount",
+          "java_type": "Integer",
+          "description": "手机卡槽数量"
+        },
+        {
+          "canonical": "device_risk_record.sim_state",
+          "column": "sim_state",
+          "java_field": "simState",
+          "java_type": "String",
+          "description": "SIM 卡状态"
+        },
+        {
+          "canonical": "device_risk_record.sim_country_iso",
+          "column": "sim_country_iso",
+          "java_field": "simCountryIso",
+          "java_type": "String",
+          "description": "SIM 卡所属国家码"
+        },
+        {
+          "canonical": "device_risk_record.sim_operator",
+          "column": "sim_operator",
+          "java_field": "simOperator",
+          "java_type": "String",
+          "description": "SIM 卡运营商代码"
+        },
+        {
+          "canonical": "device_risk_record.sim_operator_name",
+          "column": "sim_operator_name",
+          "java_field": "simOperatorName",
+          "java_type": "String",
+          "description": "SIM 卡运营商名称"
+        },
+        {
+          "canonical": "device_risk_record.mac",
+          "column": "mac",
+          "java_field": "mac",
+          "java_type": "String",
+          "description": "MAC 地址"
+        },
+        {
+          "canonical": "device_risk_record.wifi_signal",
+          "column": "wifi_signal",
+          "java_field": "wifiSignal",
+          "java_type": "Integer",
+          "description": "Wi-Fi 信号强度"
+        },
+        {
+          "canonical": "device_risk_record.gps",
+          "column": "gps",
+          "java_field": "gps",
+          "java_type": "String",
+          "description": "经纬度简要字符串"
+        },
+        {
+          "canonical": "device_risk_record.location_data_json",
+          "column": "location_data_json",
+          "java_field": "locationDataJson",
+          "java_type": "String",
+          "description": "详细地理位置数据 JSON"
+        },
+        {
+          "canonical": "device_risk_record.location_status",
+          "column": "location_status",
+          "java_field": "locationStatus",
+          "java_type": "String",
+          "description": "位置状态"
+        },
+        {
+          "canonical": "device_risk_record.h3_index",
+          "column": "h3_index",
+          "java_field": "h3Index",
+          "java_type": "String",
+          "description": "定位结果距当前时间的间隔 (毫秒) private Long locationAgeMs; 输入坐标所在的主 H3 Cell 编号(GPS 网格接口返回)"
+        },
+        {
+          "canonical": "device_risk_record.resolution",
+          "column": "resolution",
+          "java_field": "resolution",
+          "java_type": "Integer",
+          "description": "主网格分辨率(GPS 网格接口返回)"
+        },
+        {
+          "canonical": "device_risk_record.parent_h3_index",
+          "column": "parent_h3_index",
+          "java_field": "parentH3Index",
+          "java_type": "String",
+          "description": "主网格的上一层父 H3 Cell 编号(GPS 网格接口返回)"
+        },
+        {
+          "canonical": "device_risk_record.parent_resolution",
+          "column": "parent_resolution",
+          "java_field": "parentResolution",
+          "java_type": "Integer",
+          "description": "父网格分辨率，始终为 `resolution - 1`(GPS 网格接口返回)"
+        },
+        {
+          "canonical": "device_risk_record.gps_accuracy_meters",
+          "column": "gps_accuracy_meters",
+          "java_field": "gpsAccuracyMeters",
+          "java_type": "Integer",
+          "description": "定位精度，单位：米(GPS 网格接口返回)"
+        },
+        {
+          "canonical": "device_risk_record.grid_distance",
+          "column": "grid_distance",
+          "java_field": "gridDistance",
+          "java_type": "Integer",
+          "description": "网格距离(GPS 网格接口返回)"
+        },
+        {
+          "canonical": "device_risk_record.grid_distance_meters",
+          "column": "grid_distance_meters",
+          "java_field": "gridDistanceMeters",
+          "java_type": "Integer",
+          "description": "距离，单位为米(GPS 网格接口返回)"
+        },
+        {
+          "canonical": "device_risk_record.device_angle_x",
+          "column": "device_angle_x",
+          "java_field": "deviceAngleX",
+          "java_type": "Double",
+          "description": "设备姿态 X 轴倾斜角度"
+        },
+        {
+          "canonical": "device_risk_record.device_angle_y",
+          "column": "device_angle_y",
+          "java_field": "deviceAngleY",
+          "java_type": "Double",
+          "description": "设备姿态 Y 轴倾斜角度"
+        },
+        {
+          "canonical": "device_risk_record.device_angle_z",
+          "column": "device_angle_z",
+          "java_field": "deviceAngleZ",
+          "java_type": "Double",
+          "description": "设备姿态 Z 轴倾斜角度"
+        },
+        {
+          "canonical": "device_risk_record.sensor_count",
+          "column": "sensor_count",
+          "java_field": "sensorCount",
+          "java_type": "Integer",
+          "description": "传感器总数"
+        },
+        {
+          "canonical": "device_risk_record.sensor_hash",
+          "column": "sensor_hash",
+          "java_field": "sensorHash",
+          "java_type": "String",
+          "description": "传感器配置特征哈希"
+        },
+        {
+          "canonical": "device_risk_record.all_sensors_generic",
+          "column": "all_sensors_generic",
+          "java_field": "allSensorsGeneric",
+          "java_type": "Boolean",
+          "description": "所有传感器是否均为标准通用驱动"
+        },
+        {
+          "canonical": "device_risk_record.boot_count",
+          "column": "boot_count",
+          "java_field": "bootCount",
+          "java_type": "Integer",
+          "description": "开机累计次数"
+        },
+        {
+          "canonical": "device_risk_record.locale",
+          "column": "locale",
+          "java_field": "locale",
+          "java_type": "String",
+          "description": "系统语言与地区"
+        },
+        {
+          "canonical": "device_risk_record.tz",
+          "column": "tz",
+          "java_field": "tz",
+          "java_type": "String",
+          "description": "时区"
+        },
+        {
+          "canonical": "device_risk_record.is_bluetooth_on",
+          "column": "is_bluetooth_on",
+          "java_field": "isBluetoothOn",
+          "java_type": "Boolean",
+          "description": "是否开启了蓝牙"
+        },
+        {
+          "canonical": "device_risk_record.default_input_method",
+          "column": "default_input_method",
+          "java_field": "defaultInputMethod",
+          "java_type": "String",
+          "description": "默认输入法"
+        },
+        {
+          "canonical": "device_risk_record.music_volume",
+          "column": "music_volume",
+          "java_field": "musicVolume",
+          "java_type": "Integer",
+          "description": "媒体音乐音量"
+        },
+        {
+          "canonical": "device_risk_record.ringer_mode",
+          "column": "ringer_mode",
+          "java_field": "ringerMode",
+          "java_type": "String",
+          "description": "响铃模式"
+        },
+        {
+          "canonical": "device_risk_record.host_installer",
+          "column": "host_installer",
+          "java_field": "hostInstaller",
+          "java_type": "String",
+          "description": "安装当前 App 的宿主安装器"
+        },
+        {
+          "canonical": "device_risk_record.app_signature_sha256",
+          "column": "app_signature_sha256",
+          "java_field": "appSignatureSha256",
+          "java_type": "String",
+          "description": "当前应用签名 SHA-256"
+        },
+        {
+          "canonical": "device_risk_record.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "device_risk_record.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        }
+      ]
+    },
+    "device_risk_detail": {
+      "table_name": "device_risk_detail",
+      "description": "设备风控详情附表实体",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/device/DeviceRiskDetailEntity.java",
+      "field_count": 16,
+      "fields": [
+        {
+          "canonical": "device_risk_detail.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "主键ID"
+        },
+        {
+          "canonical": "device_risk_detail.record_id",
+          "column": "record_id",
+          "java_field": "recordId",
+          "java_type": "Long",
+          "description": "关联设备风控主表ID"
+        },
+        {
+          "canonical": "device_risk_detail.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "用户ID"
+        },
+        {
+          "canonical": "device_risk_detail.device_id",
+          "column": "device_id",
+          "java_field": "deviceId",
+          "java_type": "String",
+          "description": "网易设备指纹"
+        },
+        {
+          "canonical": "device_risk_detail.apply_id",
+          "column": "apply_id",
+          "java_field": "applyId",
+          "java_type": "String",
+          "description": "申请ID / 进件编号"
+        },
+        {
+          "canonical": "device_risk_detail.step",
+          "column": "step",
+          "java_field": "step",
+          "java_type": "String",
+          "description": "上报业务节点"
+        },
+        {
+          "canonical": "device_risk_detail.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID"
+        },
+        {
+          "canonical": "device_risk_detail.app_list_json",
+          "column": "app_list_json",
+          "java_field": "appListJson",
+          "java_type": "String",
+          "description": "已安装应用列表 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.mock_permission_app_list_json",
+          "column": "mock_permission_app_list_json",
+          "java_field": "mockPermissionAppListJson",
+          "java_type": "String",
+          "description": "具备模拟定位权限的应用列表 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.wifi_info_json",
+          "column": "wifi_info_json",
+          "java_field": "wifiInfoJson",
+          "java_type": "String",
+          "description": "Wi-Fi 详细信息 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.cell_tower_json",
+          "column": "cell_tower_json",
+          "java_field": "cellTowerJson",
+          "java_type": "String",
+          "description": "蜂窝基站定位信息 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.hook_flags_json",
+          "column": "hook_flags_json",
+          "java_field": "hookFlagsJson",
+          "java_type": "String",
+          "description": "命中 Hook 标签列表 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.gesture_summary_json",
+          "column": "gesture_summary_json",
+          "java_field": "gestureSummaryJson",
+          "java_type": "String",
+          "description": "用户行为手势特征数据 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.missing_key_sensors_json",
+          "column": "missing_key_sensors_json",
+          "java_field": "missingKeySensorsJson",
+          "java_type": "String",
+          "description": "缺失的关键物理传感器列表 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.enabled_accessibility_services_json",
+          "column": "enabled_accessibility_services_json",
+          "java_field": "enabledAccessibilityServicesJson",
+          "java_type": "String",
+          "description": "已启用的无障碍服务列表 JSON"
+        },
+        {
+          "canonical": "device_risk_detail.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        }
+      ]
+    },
+    "device_app_dict": {
+      "table_name": "device_app_dict",
+      "description": "设备 App 包名归类标准字典表实体",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/device/DeviceAppDictEntity.java",
+      "field_count": 17,
+      "fields": [
+        {
+          "canonical": "device_app_dict.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "主键ID"
+        },
+        {
+          "canonical": "device_app_dict.package_name",
+          "column": "package_name",
+          "java_field": "packageName",
+          "java_type": "String",
+          "description": "Android包名"
+        },
+        {
+          "canonical": "device_app_dict.app_name_std",
+          "column": "app_name_std",
+          "java_field": "appNameStd",
+          "java_type": "String",
+          "description": "标准应用名称"
+        },
+        {
+          "canonical": "device_app_dict.app_name_aliases",
+          "column": "app_name_aliases",
+          "java_field": "appNameAliases",
+          "java_type": "String",
+          "description": "上报过的常见多语言/版本别名JSON数组"
+        },
+        {
+          "canonical": "device_app_dict.category_l1",
+          "column": "category_l1",
+          "java_field": "categoryL1",
+          "java_type": "String",
+          "description": "一级分类"
+        },
+        {
+          "canonical": "device_app_dict.category_l2",
+          "column": "category_l2",
+          "java_field": "categoryL2",
+          "java_type": "String",
+          "description": "二级分类"
+        },
+        {
+          "canonical": "device_app_dict.relation_type",
+          "column": "relation_type",
+          "java_field": "relationType",
+          "java_type": "String",
+          "description": "集团关系"
+        },
+        {
+          "canonical": "device_app_dict.tier_level",
+          "column": "tier_level",
+          "java_field": "tierLevel",
+          "java_type": "String",
+          "description": "机构档位"
+        },
+        {
+          "canonical": "device_app_dict.risk_polarity",
+          "column": "risk_polarity",
+          "java_field": "riskPolarity",
+          "java_type": "String",
+          "description": "风控极性"
+        },
+        {
+          "canonical": "device_app_dict.risk_weight",
+          "column": "risk_weight",
+          "java_field": "riskWeight",
+          "java_type": "Integer",
+          "description": "风控权重分"
+        },
+        {
+          "canonical": "device_app_dict.is_oem_preload_common",
+          "column": "is_oem_preload_common",
+          "java_field": "isOemPreloadCommon",
+          "java_type": "Integer",
+          "description": "是否常见于厂商预装"
+        },
+        {
+          "canonical": "device_app_dict.client_query_level",
+          "column": "client_query_level",
+          "java_field": "clientQueryLevel",
+          "java_type": "Integer",
+          "description": "客户端<queries>注入级别: 0=不注入, 1=P0必扫, 2=P1选扫"
+        },
+        {
+          "canonical": "device_app_dict.tag_source",
+          "column": "tag_source",
+          "java_field": "tagSource",
+          "java_type": "String",
+          "description": "打标来源"
+        },
+        {
+          "canonical": "device_app_dict.status",
+          "column": "status",
+          "java_field": "status",
+          "java_type": "Integer",
+          "description": "状态"
+        },
+        {
+          "canonical": "device_app_dict.remark",
+          "column": "remark",
+          "java_field": "remark",
+          "java_type": "String",
+          "description": "备注说明"
+        },
+        {
+          "canonical": "device_app_dict.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "device_app_dict.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        }
+      ]
+    },
+    "device_app_feature": {
+      "table_name": "device_app_feature",
+      "description": "设备上报 App 风控衍生特征快照表实体",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/device/DeviceAppFeatureEntity.java",
+      "field_count": 26,
+      "fields": [
+        {
+          "canonical": "device_app_feature.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "主键ID"
+        },
+        {
+          "canonical": "device_app_feature.record_id",
+          "column": "record_id",
+          "java_field": "recordId",
+          "java_type": "Long",
+          "description": "关联设备流水记录ID"
+        },
+        {
+          "canonical": "device_app_feature.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "用户ID"
+        },
+        {
+          "canonical": "device_app_feature.device_id",
+          "column": "device_id",
+          "java_field": "deviceId",
+          "java_type": "String",
+          "description": "设备唯一标识"
+        },
+        {
+          "canonical": "device_app_feature.apply_id",
+          "column": "apply_id",
+          "java_field": "applyId",
+          "java_type": "String",
+          "description": "关联借款申请单ID"
+        },
+        {
+          "canonical": "device_app_feature.step",
+          "column": "step",
+          "java_field": "step",
+          "java_type": "String",
+          "description": "上报业务节点"
+        },
+        {
+          "canonical": "device_app_feature.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID"
+        },
+        {
+          "canonical": "device_app_feature.total_app_cnt",
+          "column": "total_app_cnt",
+          "java_field": "totalAppCnt",
+          "java_type": "Integer",
+          "description": "上报App总数"
+        },
+        {
+          "canonical": "device_app_feature.user_install_app_cnt",
+          "column": "user_install_app_cnt",
+          "java_field": "userInstallAppCnt",
+          "java_type": "Integer",
+          "description": "非预装用户主动安装App数"
+        },
+        {
+          "canonical": "device_app_feature.loan_app_cnt",
+          "column": "loan_app_cnt",
+          "java_field": "loanAppCnt",
+          "java_type": "Integer",
+          "description": "现金贷App总安装数"
+        },
+        {
+          "canonical": "device_app_feature.loan_app_7d_cnt",
+          "column": "loan_app_7d_cnt",
+          "java_field": "loanApp7dCnt",
+          "java_type": "Integer",
+          "description": "近7天内新安装的现金贷App数"
+        },
+        {
+          "canonical": "device_app_feature.loan_app_30d_cnt",
+          "column": "loan_app_30d_cnt",
+          "java_field": "loanApp30dCnt",
+          "java_type": "Integer",
+          "description": "近30天内新安装的现金贷App数"
+        },
+        {
+          "canonical": "device_app_feature.internal_matrix_app_cnt",
+          "column": "internal_matrix_app_cnt",
+          "java_field": "internalMatrixAppCnt",
+          "java_type": "Integer",
+          "description": "本集团内部矩阵包安装数"
+        },
+        {
+          "canonical": "device_app_feature.tier1_fin_app_cnt",
+          "column": "tier1_fin_app_cnt",
+          "java_field": "tier1FinAppCnt",
+          "java_type": "Integer",
+          "description": "Tier1头部金融/传统大行App安装数"
+        },
+        {
+          "canonical": "device_app_feature.merchant_fin_app_cnt",
+          "column": "merchant_fin_app_cnt",
+          "java_field": "merchantFinAppCnt",
+          "java_type": "Integer",
+          "description": "商户版金融收单App数"
+        },
+        {
+          "canonical": "device_app_feature.gambling_app_cnt",
+          "column": "gambling_app_cnt",
+          "java_field": "gamblingAppCnt",
+          "java_type": "Integer",
+          "description": "博彩类App总数"
+        },
+        {
+          "canonical": "device_app_feature.gambling_7d_cnt",
+          "column": "gambling_7d_cnt",
+          "java_field": "gambling7dCnt",
+          "java_type": "Integer",
+          "description": "近7天新安装或更新的博彩App数"
+        },
+        {
+          "canonical": "device_app_feature.crypto_app_cnt",
+          "column": "crypto_app_cnt",
+          "java_field": "cryptoAppCnt",
+          "java_type": "Integer",
+          "description": "加密货币/外汇App数"
+        },
+        {
+          "canonical": "device_app_feature.clone_app_cnt",
+          "column": "clone_app_cnt",
+          "java_field": "cloneAppCnt",
+          "java_type": "Integer",
+          "description": "多开/分身工具数"
+        },
+        {
+          "canonical": "device_app_feature.mock_gps_app_cnt",
+          "column": "mock_gps_app_cnt",
+          "java_field": "mockGpsAppCnt",
+          "java_type": "Integer",
+          "description": "虚拟定位工具数"
+        },
+        {
+          "canonical": "device_app_feature.remote_ctrl_app_cnt",
+          "column": "remote_ctrl_app_cnt",
+          "java_field": "remoteCtrlAppCnt",
+          "java_type": "Integer",
+          "description": "远程控制软件数"
+        },
+        {
+          "canonical": "device_app_feature.black_reject_app_cnt",
+          "column": "black_reject_app_cnt",
+          "java_field": "blackRejectAppCnt",
+          "java_type": "Integer",
+          "description": "命中BLACK_REJECT黑名单App数"
+        },
+        {
+          "canonical": "device_app_feature.hit_loan_pkgs_json",
+          "column": "hit_loan_pkgs_json",
+          "java_field": "hitLoanPkgsJson",
+          "java_type": "String",
+          "description": "命中的现金贷App包名与安装时间摘要JSON"
+        },
+        {
+          "canonical": "device_app_feature.hit_risk_pkgs_json",
+          "column": "hit_risk_pkgs_json",
+          "java_field": "hitRiskPkgsJson",
+          "java_type": "String",
+          "description": "命中的博彩与黑产工具包名摘要JSON"
+        },
+        {
+          "canonical": "device_app_feature.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "device_app_feature.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        }
+      ]
+    },
+    "user_phone_device": {
+      "table_name": "user_phone_device",
+      "description": "",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/user/UserPhoneDeviceEntity.java",
+      "field_count": 27,
+      "fields": [
+        {
+          "canonical": "user_phone_device.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "用户手机信息表 public class UserPhoneDeviceEntity extends Model<UserPhoneDeviceEntity> { 主键ID"
+        },
+        {
+          "canonical": "user_phone_device.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "user_id"
+        },
+        {
+          "canonical": "user_phone_device.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "tenant_id"
+        },
+        {
+          "canonical": "user_phone_device.phone_number",
+          "column": "phone_number",
+          "java_field": "phoneNumber",
+          "java_type": "String",
+          "description": "phone_number"
+        },
+        {
+          "canonical": "user_phone_device.app_version_name",
+          "column": "app_version_name",
+          "java_field": "appVersionName",
+          "java_type": "String",
+          "description": "app_version_name"
+        },
+        {
+          "canonical": "user_phone_device.imei",
+          "column": "imei",
+          "java_field": "imei",
+          "java_type": "String",
+          "description": "手机识别码"
+        },
+        {
+          "canonical": "user_phone_device.imsi",
+          "column": "imsi",
+          "java_field": "imsi",
+          "java_type": "String",
+          "description": "用户识别码"
+        },
+        {
+          "canonical": "user_phone_device.baseband_ver",
+          "column": "baseband_ver",
+          "java_field": "basebandVer",
+          "java_type": "String",
+          "description": "baseband_ver"
+        },
+        {
+          "canonical": "user_phone_device.screen_resolution",
+          "column": "screen_resolution",
+          "java_field": "screenResolution",
+          "java_type": "String",
+          "description": "screen_resolution"
+        },
+        {
+          "canonical": "user_phone_device.ip",
+          "column": "ip",
+          "java_field": "ip",
+          "java_type": "String",
+          "description": "ip地址"
+        },
+        {
+          "canonical": "user_phone_device.phone_model",
+          "column": "phone_model",
+          "java_field": "phoneModel",
+          "java_type": "String",
+          "description": "phone_model"
+        },
+        {
+          "canonical": "user_phone_device.phone_version",
+          "column": "phone_version",
+          "java_field": "phoneVersion",
+          "java_type": "String",
+          "description": "phone_version"
+        },
+        {
+          "canonical": "user_phone_device.wifi",
+          "column": "wifi",
+          "java_field": "wifi",
+          "java_type": "String",
+          "description": "WiFi名称"
+        },
+        {
+          "canonical": "user_phone_device.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "create_time"
+        },
+        {
+          "canonical": "user_phone_device.android_id",
+          "column": "android_id",
+          "java_field": "androidId",
+          "java_type": "String",
+          "description": "android_id"
+        },
+        {
+          "canonical": "user_phone_device.mac_address",
+          "column": "mac_address",
+          "java_field": "macAddress",
+          "java_type": "String",
+          "description": "mac_address"
+        },
+        {
+          "canonical": "user_phone_device.wifi_list",
+          "column": "wifi_list",
+          "java_field": "wifiList",
+          "java_type": "String",
+          "description": "wifi_list"
+        },
+        {
+          "canonical": "user_phone_device.sensor_count",
+          "column": "sensor_count",
+          "java_field": "sensorCount",
+          "java_type": "Integer",
+          "description": "sensor_count"
+        },
+        {
+          "canonical": "user_phone_device.is_rooted",
+          "column": "is_rooted",
+          "java_field": "isRooted",
+          "java_type": "Integer",
+          "description": "is_rooted"
+        },
+        {
+          "canonical": "user_phone_device.available_space",
+          "column": "available_space",
+          "java_field": "availableSpace",
+          "java_type": "String",
+          "description": "available_space"
+        },
+        {
+          "canonical": "user_phone_device.total_space",
+          "column": "total_space",
+          "java_field": "totalSpace",
+          "java_type": "String",
+          "description": "total_space"
+        },
+        {
+          "canonical": "user_phone_device.electric_quantity",
+          "column": "electric_quantity",
+          "java_field": "electricQuantity",
+          "java_type": "Integer",
+          "description": "electric_quantity"
+        },
+        {
+          "canonical": "user_phone_device.type_cpu",
+          "column": "type_cpu",
+          "java_field": "typeCpu",
+          "java_type": "String",
+          "description": "type_cpu"
+        },
+        {
+          "canonical": "user_phone_device.device_brand",
+          "column": "device_brand",
+          "java_field": "deviceBrand",
+          "java_type": "String",
+          "description": "device_brand"
+        },
+        {
+          "canonical": "user_phone_device.sim_card_status",
+          "column": "sim_card_status",
+          "java_field": "simCardStatus",
+          "java_type": "Integer",
+          "description": "sim_card_status"
+        },
+        {
+          "canonical": "user_phone_device.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "update_time"
+        },
+        {
+          "canonical": "user_phone_device.device_id",
+          "column": "device_id",
+          "java_field": "deviceId",
+          "java_type": "String",
+          "description": "device_id"
+        }
+      ]
+    },
+    "user_location_record": {
+      "table_name": "user_location_record",
+      "description": "用户定位记录表",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/user/UserLocationRecordEntity.java",
+      "field_count": 26,
+      "fields": [
+        {
+          "canonical": "user_location_record.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "用户定位记录表 public class UserLocationRecordEntity extends Model<UserLocationRecordEntity> { id"
+        },
+        {
+          "canonical": "user_location_record.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": ""
+        },
+        {
+          "canonical": "user_location_record.admin_area",
+          "column": "admin_area",
+          "java_field": "adminArea",
+          "java_type": "String",
+          "description": "省"
+        },
+        {
+          "canonical": "user_location_record.country_name",
+          "column": "country_name",
+          "java_field": "countryName",
+          "java_type": "String",
+          "description": "国家"
+        },
+        {
+          "canonical": "user_location_record.feature_name",
+          "column": "feature_name",
+          "java_field": "featureName",
+          "java_type": "String",
+          "description": "街道"
+        },
+        {
+          "canonical": "user_location_record.latitude",
+          "column": "latitude",
+          "java_field": "latitude",
+          "java_type": "String",
+          "description": "纬度"
+        },
+        {
+          "canonical": "user_location_record.locale",
+          "column": "locale",
+          "java_field": "locale",
+          "java_type": "String",
+          "description": "国家"
+        },
+        {
+          "canonical": "user_location_record.locality",
+          "column": "locality",
+          "java_field": "locality",
+          "java_type": "String",
+          "description": "城市"
+        },
+        {
+          "canonical": "user_location_record.longitude",
+          "column": "longitude",
+          "java_field": "longitude",
+          "java_type": "String",
+          "description": "经度"
+        },
+        {
+          "canonical": "user_location_record.max_address_line_index",
+          "column": "max_address_line_index",
+          "java_field": "maxAddressLineIndex",
+          "java_type": "String",
+          "description": ""
+        },
+        {
+          "canonical": "user_location_record.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "String",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "user_location_record.android_id",
+          "column": "android_id",
+          "java_field": "androidId",
+          "java_type": "String",
+          "description": "设备识别码"
+        },
+        {
+          "canonical": "user_location_record.sub_admin_area",
+          "column": "sub_admin_area",
+          "java_field": "subAdminArea",
+          "java_type": "String",
+          "description": "城市"
+        },
+        {
+          "canonical": "user_location_record.sub_locality",
+          "column": "sub_locality",
+          "java_field": "subLocality",
+          "java_type": "String",
+          "description": "区"
+        },
+        {
+          "canonical": "user_location_record.sub_thoroughfare",
+          "column": "sub_thoroughfare",
+          "java_field": "subThoroughfare",
+          "java_type": "String",
+          "description": "单位"
+        },
+        {
+          "canonical": "user_location_record.thoroughfare",
+          "column": "thoroughfare",
+          "java_field": "thoroughfare",
+          "java_type": "String",
+          "description": "街道"
+        },
+        {
+          "canonical": "user_location_record.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": ""
+        },
+        {
+          "canonical": "user_location_record.device_id",
+          "column": "device_id",
+          "java_field": "deviceId",
+          "java_type": "String",
+          "description": "设备id"
+        },
+        {
+          "canonical": "user_location_record.gps_accuracy_meters",
+          "column": "gps_accuracy_meters",
+          "java_field": "gpsAccuracyMeters",
+          "java_type": "Integer",
+          "description": "定位精度，单位：米"
+        },
+        {
+          "canonical": "user_location_record.gps_location_time",
+          "column": "gps_location_time",
+          "java_field": "gpsLocationTime",
+          "java_type": "LocalDateTime",
+          "description": "定位产生时间"
+        },
+        {
+          "canonical": "user_location_record.gps_provider_type",
+          "column": "gps_provider_type",
+          "java_field": "gpsProviderType",
+          "java_type": "String",
+          "description": "定位提供者/来源"
+        },
+        {
+          "canonical": "user_location_record.mock_location_flag",
+          "column": "mock_location_flag",
+          "java_field": "mockLocationFlag",
+          "java_type": "Integer",
+          "description": "模拟/伪造位置标识,1表示是伪造的(0:false;1:true)"
+        },
+        {
+          "canonical": "user_location_record.h3_index",
+          "column": "h3_index",
+          "java_field": "h3Index",
+          "java_type": "String",
+          "description": "输入坐标所在的主 H3 Cell 编号"
+        },
+        {
+          "canonical": "user_location_record.resolution",
+          "column": "resolution",
+          "java_field": "resolution",
+          "java_type": "Integer",
+          "description": "主网格分辨率"
+        },
+        {
+          "canonical": "user_location_record.parent_h3_index",
+          "column": "parent_h3_index",
+          "java_field": "parentH3Index",
+          "java_type": "String",
+          "description": "主网格的上一层父 H3 Cell 编号"
+        },
+        {
+          "canonical": "user_location_record.parent_resolution",
+          "column": "parent_resolution",
+          "java_field": "parentResolution",
+          "java_type": "Integer",
+          "description": "父网格分辨率，始终为 `resolution - 1`"
+        }
+      ]
+    },
+    "rcp_fcr_credit_report": {
+      "table_name": "rcp_fcr_credit_report",
+      "description": "FirstCentral征信报告主表",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/firstcentralcredit/RcpCreditReportEntity.java",
+      "field_count": 6,
+      "fields": [
+        {
+          "canonical": "rcp_fcr_credit_report.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "征信报告 id"
+        },
+        {
+          "canonical": "rcp_fcr_credit_report.bvn_number",
+          "column": "bvn_number",
+          "java_field": "bvnNumber",
+          "java_type": "String",
+          "description": "bvn 号码"
+        },
+        {
+          "canonical": "rcp_fcr_credit_report.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "rcp_fcr_credit_report.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        },
+        {
+          "canonical": "rcp_fcr_credit_report.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID"
+        },
+        {
+          "canonical": "rcp_fcr_credit_report.del_flag",
+          "column": "del_flag",
+          "java_field": "delFlag",
+          "java_type": "String",
+          "description": "0-正常，1-删除"
+        }
+      ]
+    },
+    "rcp_fcr_credit_account_summary": {
+      "table_name": "rcp_fcr_credit_account_summary",
+      "description": "信用账户摘要表",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/firstcentralcredit/RcpCreditAccountSummaryEntity.java",
+      "field_count": 7,
+      "fields": [
+        {
+          "canonical": "rcp_fcr_credit_account_summary.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "主键ID"
+        },
+        {
+          "canonical": "rcp_fcr_credit_account_summary.report_id",
+          "column": "report_id",
+          "java_field": "reportId",
+          "java_type": "Long",
+          "description": "报告id"
+        },
+        {
+          "canonical": "rcp_fcr_credit_account_summary.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "rcp_fcr_credit_account_summary.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        },
+        {
+          "canonical": "rcp_fcr_credit_account_summary.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID"
+        },
+        {
+          "canonical": "rcp_fcr_credit_account_summary.bvn_number",
+          "column": "bvn_number",
+          "java_field": "bvnNumber",
+          "java_type": "String",
+          "description": ""
+        },
+        {
+          "canonical": "rcp_fcr_credit_account_summary.del_flag",
+          "column": "del_flag",
+          "java_field": "delFlag",
+          "java_type": "String",
+          "description": "0-正常，1-删除"
+        }
+      ]
+    },
+    "rcp_fcr_guarantor_count": {
+      "table_name": "rcp_fcr_guarantor_count",
+      "description": "FirstCentral担保人数量表",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/firstcentralcredit/RcpGuarantorCountEntity.java",
+      "field_count": 7,
+      "fields": [
+        {
+          "canonical": "rcp_fcr_guarantor_count.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "主键ID"
+        },
+        {
+          "canonical": "rcp_fcr_guarantor_count.report_id",
+          "column": "report_id",
+          "java_field": "reportId",
+          "java_type": "Long",
+          "description": "报告id"
+        },
+        {
+          "canonical": "rcp_fcr_guarantor_count.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "rcp_fcr_guarantor_count.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        },
+        {
+          "canonical": "rcp_fcr_guarantor_count.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID"
+        },
+        {
+          "canonical": "rcp_fcr_guarantor_count.bvn_number",
+          "column": "bvn_number",
+          "java_field": "bvnNumber",
+          "java_type": "String",
+          "description": ""
+        },
+        {
+          "canonical": "rcp_fcr_guarantor_count.del_flag",
+          "column": "del_flag",
+          "java_field": "delFlag",
+          "java_type": "String",
+          "description": "0-正常，1-删除"
+        }
+      ]
+    }
+  },
+  "android_device_collectors": {
+    "source_path": "/Users/yao/src/work-loan/app-android/device_info/src/main/java/com/quickloan/deviceinfo/DeviceInfo.kt",
+    "classes": {
+      "DeviceInfo": [
+        {
+          "name": "gps",
+          "kotlin_type": "String",
+          "description": "粗略定位 \"longitude,latitude\" | COARSE_LOCATION | 与 IP 归属地、申请资料地址做一致性校验，识别异地/跨境代办 */"
+        },
+        {
+          "name": "locationData",
+          "kotlin_type": "LocationData?",
+          "description": "定位详情（经纬度、provider、accuracy、isMock、altitude…）| COARSE_LOCATION | isMock=true 直接命中虚拟定位规则；accuracy 异常恒定识别改机 */"
+        },
+        {
+          "name": "locationStatus",
+          "kotlin_type": "LocationStatus",
+          "description": "本次定位结果状态；非 OK 时 gps/locationData 为空，宿主据此提示授权/开启定位/重试 */"
+        },
+        {
+          "name": "locationAgeMs",
+          "kotlin_type": "Long",
+          "description": "位置距采集时的毫秒数（上限 10 分钟），无位置为 -1 | 后端判断位置新旧 */"
+        },
+        {
+          "name": "wifiInfo",
+          "kotlin_type": "WifiInfoData?",
+          "description": "当前 Wi-Fi 与周边 Wi-Fi 列表 | ACCESS_WIFI_STATE + COARSE_LOCATION | 同一 BSSID 短期内聚集大量不同账号 → 羊毛党/团伙申请；与 gps 交叉验证 */"
+        },
+        {
+          "name": "appList",
+          "kotlin_type": "List<AppEntry>",
+          "description": "已安装非系统应用（名称、包名、安装/更新时间）| <queries> MAIN | 命中多头借贷 App 数量、黑产工具（改机/群控/代理）→ 多头借贷评分、拒单规则 */"
+        },
+        {
+          "name": "firstUseEstimateTime",
+          "kotlin_type": "Long",
+          "description": "首次使用当前手机的时间估算（毫秒时间戳），无法估算为 -1。 计算规则（基于 [appList] 中每个应用的 [AppEntry.firstInstallTime]）： 1. 只取用户应用，排除预装应用（[AppEntry.isPreinstalled] = true）。预装应用的安装时间常等于固件打包时间， 甚至是 2008/2009 年的固定值，不代表用户使用时间。 2. 排除本应用自己，它是刚安装的，不能代表用户何时开始使用这台手机。 3. 过滤异常值：只保留 [2020-01-01, 采集时刻] 之内的 firstInstallTime（过滤 1970/2009/2010 等未校准 RTC 纪元下释放的预装包时间戳）。 4. 在剩下的应用中取最小的 firstInstallTime。没有任何应用满足条件时为 -1。 局限： - 用户早期安装的应用如果已卸载，估算值会偏晚，真实首次使用时间不会晚于估算值。 - 通过 Google 备份、手机克隆换机恢复的应用，安装时间是恢复时间，此时估算的是换机时间。 - 恢复出厂设置后会重置为重置之后的时间。 - 仅能看到包可见性范围内的应用（Android 11+ 由 <queries> 决定）。 风控用途：与帐号注册时间对比，“新注册帐号但手机已使用很久”或“手机刚启用就申请借款”都可以作为特征。"
+        },
+        {
+          "name": "mockPermissionAppList",
+          "kotlin_type": "List<AppEntry>",
+          "description": "声明了 ACCESS_MOCK_LOCATION 的三方应用 | PackageManager | 与 isMockSettingsON 联合判定“具备并正在使用虚拟定位” */"
+        },
+        {
+          "name": "isMockSettingsOn",
+          "kotlin_type": "Boolean",
+          "description": "开发者选项“模拟位置”是否开启 | Settings | 开启 → GPS 数据不可信，降级为人工审核 */"
+        },
+        {
+          "name": "isUsbSettingOn",
+          "kotlin_type": "Boolean",
+          "description": "USB/ADB 调试是否开启 | Settings.Global adb_enabled | 开启且伴随 Root/模拟器 → 黑产设备高风险 */"
+        },
+        {
+          "name": "isRooted",
+          "kotlin_type": "Boolean",
+          "description": "是否 Root | 文件与属性检测 | Root 可篡改任意数据，命中后提高风险等级或拒绝 */"
+        },
+        {
+          "name": "isEmulator",
+          "kotlin_type": "Boolean",
+          "description": "是否模拟器 | Build 特征检测 | 模拟器多用于批量注册、薅额度，直接拒绝或强制加验 */"
+        },
+        {
+          "name": "isDebuggerAttached",
+          "kotlin_type": "Boolean",
+          "description": "是否挂载调试器 | Debug.isDebuggerConnected | 动态调试/逆向 → 防止接口被破解重放 */"
+        },
+        {
+          "name": "androidId",
+          "kotlin_type": "String",
+          "description": "ANDROID_ID | Settings.Secure | 应用签名级设备主键；卸载重装不变，恢复出厂重置 */"
+        },
+        {
+          "name": "widevineId",
+          "kotlin_type": "String",
+          "description": "Widevine DRM 硬件级唯一 ID | MediaDrm(WIDEVINE_UUID) 零权限 | 由底层 TEE/DRM 派生，同机型每台手机不同且卸载重装不变 */"
+        },
+        {
+          "name": "gaid",
+          "kotlin_type": "String",
+          "description": "广告 ID（需 play-services-ads-identifier，由调用方传入）| AD_ID | 跨 App 归因与设备去重 */"
+        },
+        {
+          "name": "imei",
+          "kotlin_type": "String",
+          "description": "Android 10+ 无法获取真实 IMEI/MAC，此处填充综合单机唯一码作为替代标识 | 自生成 | 兼容旧风控规则的设备主键槽位 */"
+        },
+        {
+          "name": "mac",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "userUniqId",
+          "kotlin_type": "String",
+          "description": "综合单机唯一识别码 | SHA256(widevineId + androidId + userUniqHardw) | 核心设备指纹主键：区分同型号不同个体，卸载重装保持恒定 */"
+        },
+        {
+          "name": "userUniqHardw",
+          "kotlin_type": "String",
+          "description": "机型硬件基线指纹 | SHA256(Build.* + CPU + 屏幕 + 分区块大小) | 同款机型一致；用于校验硬件真伪（识别篡改 MODEL 的改机工具） */"
+        },
+        {
+          "name": "userUniqAccno",
+          "kotlin_type": "String",
+          "description": "应用安装实例唯一码 | SharedPreferences 持久化 UUID | 卸载重装或清除数据后会改变，与 userUniqId 对比可识别“频繁重装洗白”行为 */"
+        },
+        {
+          "name": "netIpv4",
+          "kotlin_type": "String",
+          "description": "本机 IPv4 / IPv6 | NetworkInterface | 与服务端看到的出口 IP 对比，不一致 → 代理/VPN；IP 归属地与 GPS 交叉 */"
+        },
+        {
+          "name": "netIpv6",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "wifiSignal",
+          "kotlin_type": "Int",
+          "description": "Wi-Fi RSSI(dBm) | WifiManager | 信号值恒定/异常 → 模拟环境 */"
+        },
+        {
+          "name": "cellularSignal",
+          "kotlin_type": "Int",
+          "description": "蜂窝信号等级(0-4)，不可用为 -1 | TelephonyManager（无需权限的 API 范围内） | 同上 */"
+        },
+        {
+          "name": "cellTower",
+          "kotlin_type": "CellTowerData?",
+          "description": "当前服务基站（mcc/mnc/lac/cid/psc/radio）| mcc/mnc: networkOperator 零权限；lac/cid/psc: getAllCellInfo 需 FINE_LOCATION（Android 10+），无权限时仅含 mcc/mnc | 与 gps、wifi 交叉校验物理位置，基站与 GPS 相距过远 → 虚拟定位/改机 */"
+        },
+        {
+          "name": "brand",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "deviceManufacturer",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "device",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "product",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "board",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "os",
+          "kotlin_type": "String",
+          "description": "系统版本，如 \"Android 14 (SDK 34)\" | Build | 设备画像；低端/老旧机型的逾期率建模特征 */"
+        },
+        {
+          "name": "cpuNum",
+          "kotlin_type": "Int",
+          "description": "CPU 核数 | Runtime | 云手机/模拟器核数异常（过多或过少）特征 */"
+        },
+        {
+          "name": "cpuTemp",
+          "kotlin_type": "Float",
+          "description": "CPU 温度(℃)，不可读为 0 | /sys/class/thermal | 云手机/模拟器温度恒定或为 0 → 非真机特征 */"
+        },
+        {
+          "name": "memory",
+          "kotlin_type": "Long",
+          "description": "内存总量(byte) | ActivityManager | 设备价位画像；与机型不符 → 改机 */"
+        },
+        {
+          "name": "sdCardBlock",
+          "kotlin_type": "Long",
+          "description": ""
+        },
+        {
+          "name": "systemBlock",
+          "kotlin_type": "Long",
+          "description": ""
+        },
+        {
+          "name": "storageTotal",
+          "kotlin_type": "Long",
+          "description": "内部存储总量/可用(byte) | StatFs | 可用空间极小或与机型不符 → 异常设备 */"
+        },
+        {
+          "name": "storageFree",
+          "kotlin_type": "Long",
+          "description": ""
+        },
+        {
+          "name": "batteryLevel",
+          "kotlin_type": "Int",
+          "description": "电池指标：电量(%)、满电量、容量(mAh,0=未知)、温度(℃)、健康、电压(mV)、状态、循环次数 | BatteryManager | 恒定 100%/固定温度/电压 → 模拟器与手机农场（常年插电） */"
+        },
+        {
+          "name": "batteryMax",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "batteryCapacity",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "batteryTemp",
+          "kotlin_type": "Float",
+          "description": ""
+        },
+        {
+          "name": "batteryHealth",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "batteryVoltage",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "batteryStatus",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "batteryCount",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "deviceAngleX",
+          "kotlin_type": "Float?",
+          "description": "重力传感器换算倾角(°) | Sensor.TYPE_GRAVITY / ACCELEROMETER | 多台设备角度完全一致（机架平放）→ 批量群控； 无传感器、传感器超时或首帧全零噪声返回 null（服务端入库为 SQL NULL），避免与 [0°, 180°] 有效倾角混淆"
+        },
+        {
+          "name": "deviceAngleY",
+          "kotlin_type": "Float?",
+          "description": ""
+        },
+        {
+          "name": "deviceAngleZ",
+          "kotlin_type": "Float?",
+          "description": ""
+        },
+        {
+          "name": "deviceScreen",
+          "kotlin_type": "String",
+          "description": "分辨率 \"WxH\" | DisplayMetrics | 非常规分辨率 → 模拟器/云手机 */"
+        },
+        {
+          "name": "screenDpi",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "screenRefreshRate",
+          "kotlin_type": "Float",
+          "description": ""
+        },
+        {
+          "name": "supportNfc",
+          "kotlin_type": "Boolean",
+          "description": ""
+        },
+        {
+          "name": "totalBootTime",
+          "kotlin_type": "Long",
+          "description": "开机总时长(ms，含休眠) | SystemClock.elapsedRealtime | 刚开机、时长极短 → 刷机/新环境；与 wake 差值异常 → 非真实使用 */"
+        },
+        {
+          "name": "totalBootTimeWake",
+          "kotlin_type": "Long",
+          "description": "非休眠时长(ms) | SystemClock.uptimeMillis | 同上 */"
+        },
+        {
+          "name": "locale",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "tz",
+          "kotlin_type": "String",
+          "description": "时区 | TimeZone | 时区与 GPS/IP 所在地不符 → 异地或改机 */"
+        },
+        {
+          "name": "isVpnActive",
+          "kotlin_type": "Boolean",
+          "description": "是否正在使用 VPN | NetworkCapabilities TRANSPORT_VPN，兜底扫描 tun/ppp/wg 等网卡 | 开启 → 跨区伪装本地用户或本地 VPN 抓包，IP 归属地不可信 */"
+        },
+        {
+          "name": "httpProxy",
+          "kotlin_type": "String",
+          "description": "系统 HTTP 代理 \"host:port\"（PAC 代理为 \"pac:<url>\"），无代理为空串 | ConnectivityManager.defaultProxy / http.proxyHost | 非空基本等于抓包改包或走代理池 */"
+        },
+        {
+          "name": "networkType",
+          "kotlin_type": "String",
+          "description": "当前网络类型：WIFI / CELLULAR / ETHERNET / BLUETOOTH / VPN / OTHER / NONE | NetworkCapabilities | 手机出现 ETHERNET 几乎必为模拟器/云手机/机箱群控 */"
+        },
+        {
+          "name": "enabledAccessibilityServices",
+          "kotlin_type": "List<String>",
+          "description": "已启用的无障碍服务（ComponentName 字符串列表）| Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES | Auto.js、按键精灵、远控软件都依赖无障碍；同时可识别被骗子远程指导操作借款 */"
+        },
+        {
+          "name": "defaultInputMethod",
+          "kotlin_type": "String",
+          "description": "当前默认输入法 | Settings.Secure.DEFAULT_INPUT_METHOD | ADBKeyBoard、Appium UnicodeIME 等自动化输入法一抓一个准 */"
+        },
+        {
+          "name": "extraDisplayCount",
+          "kotlin_type": "Int",
+          "description": "除主屏外的可见显示器个数 | DisplayManager.displays | >0 → 正在投屏/镜像/远控虚拟屏；注意折叠屏外屏、外接显示器也会计入，需结合其他信号 */"
+        },
+        {
+          "name": "isScreenCaptured",
+          "kotlin_type": "Boolean",
+          "description": "是否存在投屏类显示器或正在被录屏/屏幕共享（`extraDisplayCount > 0` 或 Android 15 官方录屏回调检测命中） */"
+        },
+        {
+          "name": "chargerType",
+          "kotlin_type": "String",
+          "description": "充电方式：NONE / AC / USB / WIRELESS / DOCK / OTHER | BatteryManager EXTRA_PLUGGED | 常年 USB 供电 + adb 开启 + 电量恒满 → 插电脑/机箱的群控设备 */"
+        },
+        {
+          "name": "isHooked",
+          "kotlin_type": "Boolean",
+          "description": "是否检测到 Hook 框架 | 见 [hookFlags] | Frida/Xposed/LSPosed 可篡改任意返回值与请求，命中即高风险 */"
+        },
+        {
+          "name": "hookFlags",
+          "kotlin_type": "List<String>",
+          "description": "命中的 Hook 证据，如 \"maps:frida\"、\"class:XposedBridge\"、\"stack:xposed\" | /proc/self/maps、类加载、调用栈 | 供后端细分规则与排查误报 */"
+        },
+        {
+          "name": "isVirtualApp",
+          "kotlin_type": "Boolean",
+          "description": "是否运行在多开/虚拟沙箱中 | 私有目录路径与本应用包名不匹配 | 多开软件可一机多号批量注册 */"
+        },
+        {
+          "name": "appUserId",
+          "kotlin_type": "Int",
+          "description": "应用所在用户 ID（uid / 100000）；0 为主用户 | Process.myUid | >0 为系统分身/工作资料/应用双开（如小米 999、华为 95），可与 isVirtualApp 联合判断 */"
+        },
+        {
+          "name": "appSignatureSha256",
+          "kotlin_type": "String",
+          "description": "本应用签名证书 SHA-256（64 位十六进制）| PackageInfoCompat.getSignatures | 与官方发布签名不符 → 破解版/二次打包 */"
+        },
+        {
+          "name": "hostInstaller",
+          "kotlin_type": "String",
+          "description": "本应用的安装来源包名 | InstallSourceInfo / getInstallerPackageName | 为空（侧载）或非预期商店 → 非官方渠道安装 */"
+        },
+        {
+          "name": "verifiedBootState",
+          "kotlin_type": "String",
+          "description": "Verified Boot 状态：green 正常 / yellow 自签 / orange 已解锁 / red 校验失败，取不到为空 | getprop ro.boot.verifiedbootstate | orange 常见于刷机/Magisk 设备 */"
+        },
+        {
+          "name": "isBootloaderUnlocked",
+          "kotlin_type": "Boolean",
+          "description": "Bootloader 是否已解锁 | ro.boot.verifiedbootstate / vbmeta.device_state / flash.locked | 已解锁的设备可刷任意系统，改机风险高 */"
+        },
+        {
+          "name": "buildTags",
+          "kotlin_type": "String",
+          "description": "系统构建标签，正式版为 release-keys，自编译/改包为 test-keys | Build.TAGS | test-keys → 非官方 ROM */"
+        },
+        {
+          "name": "isRoDebuggable",
+          "kotlin_type": "Boolean",
+          "description": "系统是否为可调试构建 | getprop ro.debuggable | 为 true → userdebug/eng 系统，常见于模拟器与改机设备 */"
+        },
+        {
+          "name": "selinuxState",
+          "kotlin_type": "String",
+          "description": "SELinux 状态：Enforcing / Permissive，取不到为空 | /sys/fs/selinux/enforce | Permissive → 被 Root 工具或定制系统关闭了安全策略 */"
+        },
+        {
+          "name": "simState",
+          "kotlin_type": "String",
+          "description": "SIM 卡状态：READY / ABSENT / LOCKED / UNKNOWN 等 | TelephonyManager.simState | ABSENT（无卡）的纯 Wi-Fi 设备在信贷场景风险显著偏高 */"
+        },
+        {
+          "name": "simOperator",
+          "kotlin_type": "String",
+          "description": "SIM 运营商 MCC+MNC，如 46000 | TelephonyManager.simOperator | 与网络运营商、GPS、时区交叉校验 */"
+        },
+        {
+          "name": "simOperatorName",
+          "kotlin_type": "String",
+          "description": "SIM 运营商名称 | TelephonyManager.simOperatorName | 同上，辅助识别虚拟运营商/境外卡 */"
+        },
+        {
+          "name": "simCountryIso",
+          "kotlin_type": "String",
+          "description": "SIM 发卡国家（ISO 小写）| TelephonyManager.simCountryIso | 与业务国家不一致 → 境外卡/跨境代办 */"
+        },
+        {
+          "name": "networkCountryIso",
+          "kotlin_type": "String",
+          "description": "当前驻留网络所在国家 | TelephonyManager.networkCountryIso | 与 simCountryIso 不一致 → 漫游或国际卡 */"
+        },
+        {
+          "name": "isNetworkRoaming",
+          "kotlin_type": "Boolean",
+          "description": "是否漫游 | TelephonyManager.isNetworkRoaming | 漫游状态申请借款，需与 GPS/IP 国家做一致性校验 */"
+        },
+        {
+          "name": "phoneCount",
+          "kotlin_type": "Int",
+          "description": "手机卡槽/调制解调器数量 | TelephonyManager.activeModemCount / phoneCount | 与机型规格不符 → 改机 */"
+        },
+        {
+          "name": "sensorCount",
+          "kotlin_type": "Int",
+          "description": "传感器总数 | SensorManager.getSensorList | 真机通常 15+，模拟器/廉价云手机往往 <10 */"
+        },
+        {
+          "name": "sensorHash",
+          "kotlin_type": "String",
+          "description": "传感器清单哈希（type|vendor|name 排序后 SHA-256 前 32 位）| SensorManager | 同机型一致；与机型库比对可识别改机，批量设备哈希完全相同 → 同批云手机 */"
+        },
+        {
+          "name": "missingKeySensors",
+          "kotlin_type": "List<String>",
+          "description": "缺失的关键传感器（accelerometer / gyroscope / magnetometer / light / proximity）| SensorManager | 旗舰机型缺失陀螺仪/光感/距离感应 → 伪造机型 */"
+        },
+        {
+          "name": "allSensorsGeneric",
+          "kotlin_type": "Boolean",
+          "description": "是否所有传感器厂商都是 AOSP/Goldfish 通用实现 | SensorManager | 真机至少有真实硬件厂商的传感器；全为通用实现 → 模拟器 */"
+        },
+        {
+          "name": "cameraCount",
+          "kotlin_type": "Int",
+          "description": "摄像头数量，取不到为 -1 | CameraManager.cameraIdList（无需 CAMERA 权限）| 0 个或仅 1 个的“新款旗舰”必假 */"
+        },
+        {
+          "name": "hasCameraFlash",
+          "kotlin_type": "Boolean",
+          "description": "是否有闪光灯 | PackageManager FEATURE_CAMERA_FLASH | 与机型不符 → 改机 */"
+        },
+        {
+          "name": "glRenderer",
+          "kotlin_type": "String",
+          "description": "GPU 渲染器，如 \"Adreno (TM) 650\" | 离屏 EGL 上下文 glGetString(GL_RENDERER) | SwiftShader/llvmpipe/VirGL/ANGLE → 云手机/模拟器；芯片与 GPU 搭配不符 → 改机 */"
+        },
+        {
+          "name": "glVendor",
+          "kotlin_type": "String",
+          "description": "GPU 厂商，如 \"Qualcomm\" | glGetString(GL_VENDOR) | 同上 */"
+        },
+        {
+          "name": "keystoreSecurityLevel",
+          "kotlin_type": "String",
+          "description": "Keystore 密钥所在安全硬件：STRONGBOX / TEE / SOFTWARE / UNKNOWN | AndroidKeyStore KeyInfo | SOFTWARE → 无可信执行环境，模拟器/未认证系统 */"
+        },
+        {
+          "name": "securityPatch",
+          "kotlin_type": "String",
+          "description": "系统安全补丁日期，如 2024-05-01 | Build.VERSION.SECURITY_PATCH | 长期不更新的老旧系统 → 漏洞多，易被注入 */"
+        },
+        {
+          "name": "radioVersion",
+          "kotlin_type": "String",
+          "description": "基带版本，无基带为空或 unknown | Build.getRadioVersion | 空 → 模拟器/Wi-Fi 平板 */"
+        },
+        {
+          "name": "buildFingerprint",
+          "kotlin_type": "String",
+          "description": "系统构建指纹 | Build.FINGERPRINT | 与 brand/model/os 交叉校验，不一致 → 改机工具只改了部分字段 */"
+        },
+        {
+          "name": "isKeyguardSecure",
+          "kotlin_type": "Boolean",
+          "description": "是否设置了锁屏（PIN/图案/密码/生物识别）| KeyguardManager.isDeviceSecure | 真实用户几乎都有锁屏，群控机为方便自动化通常不设 */"
+        },
+        {
+          "name": "biometricState",
+          "kotlin_type": "String",
+          "description": "生物识别状态：ENROLLED / NONE_ENROLLED / NO_HARDWARE / HW_UNAVAILABLE / UNKNOWN | BiometricManager | 有硬件但从未录入，且无锁屏 → 白机/养号设备 */"
+        },
+        {
+          "name": "screenBrightness",
+          "kotlin_type": "Int",
+          "description": "屏幕亮度（0-255），取不到为 -1 | Settings.System | 群控机常调到最低省电 */"
+        },
+        {
+          "name": "isBrightnessAuto",
+          "kotlin_type": "Boolean",
+          "description": "是否自动亮度 | Settings.System SCREEN_BRIGHTNESS_MODE | 真机多开启，群控机多关闭 */"
+        },
+        {
+          "name": "musicVolume",
+          "kotlin_type": "Int",
+          "description": "媒体音量百分比（0-100），取不到为 -1 | AudioManager | 群控机常全静音 */"
+        },
+        {
+          "name": "ringerMode",
+          "kotlin_type": "String",
+          "description": "铃声模式：NORMAL / VIBRATE / SILENT | AudioManager.ringerMode | 同上 */"
+        },
+        {
+          "name": "isBluetoothOn",
+          "kotlin_type": "Boolean",
+          "description": "蓝牙是否开启 | Settings.Global bluetooth_on | 辅助区分真人日常使用与脚本设备 */"
+        },
+        {
+          "name": "bootCount",
+          "kotlin_type": "Int",
+          "description": "开机次数，取不到为 -1 | Settings.Global.BOOT_COUNT | 次数极少且开机时间很短 → 新刷机/新环境 */"
+        },
+        {
+          "name": "step",
+          "kotlin_type": "String",
+          "description": "触发阶段（注册/申请/提现…）| 业务 | 不同阶段采用不同风控策略 */"
+        },
+        {
+          "name": "applyId",
+          "kotlin_type": "String",
+          "description": "订单号 | 业务 | 将设备画像与单笔申请绑定，便于事后回溯 */"
+        },
+        {
+          "name": "category",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "deviceId",
+          "kotlin_type": "String",
+          "description": "第三方设备指纹 SDK 生成的设备 ID | 业务 | 由调用方注入，本库不生成； 与本机采集的 androidId/gaid 等交叉比对，同一 deviceId 对应多个硬件特征 → 改机/模拟器， 同一硬件对应多个 deviceId → 重装/清数据后设备 ID 漂移"
+        },
+        {
+          "name": "safetynet",
+          "kotlin_type": "String",
+          "description": "Google Play Integrity 令牌 | 业务 | 由调用方向 Play Integrity API 申请（nonce 由服务端下发）后经 [RiskContext.integrityToken] 透传， 本库不生成；后端用 Google 服务端接口解密，得到 MEETS_BASIC / DEVICE / STRONG_INTEGRITY 判定，是官方级的设备与应用真伪证明"
+        },
+        {
+          "name": "gesture",
+          "kotlin_type": "String",
+          "description": "行为生物特征摘要（JSON）| 业务 | 由 [GestureRecorder.summary] 生成并经 [RiskContext.gesture] 透传； 脚本点击坐标分毫不差、间隔恒定、压力/接触面积为常量，输入框以粘贴代替逐字键入，有悬浮窗覆盖点击等 → 自动化或劫持 为空串表示记录器里没有任何事件（采集时用户尚未在被记录的页面上操作过），不代表采集失败； 输入框相关的 typed/pasteLike 需调用方在文本变化时调用 [GestureRecorder.recordTextChange]。 记录器应覆盖用户真正操作的页面，并在提交时取摘要、取完 reset，详见 [GestureRecorder]。"
+        }
+      ],
+      "LocationData": [
+        {
+          "name": "longitude",
+          "kotlin_type": "Double",
+          "description": ""
+        },
+        {
+          "name": "latitude",
+          "kotlin_type": "Double",
+          "description": ""
+        },
+        {
+          "name": "accuracy",
+          "kotlin_type": "Float",
+          "description": ""
+        },
+        {
+          "name": "altitude",
+          "kotlin_type": "Double",
+          "description": ""
+        },
+        {
+          "name": "provider",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "isMock",
+          "kotlin_type": "Boolean",
+          "description": ""
+        },
+        {
+          "name": "time",
+          "kotlin_type": "Long",
+          "description": ""
+        },
+        {
+          "name": "locationType",
+          "kotlin_type": "String",
+          "description": "定位来源类型（network / passive / gps…），无 FINE 权限时通常为 network */"
+        },
+        {
+          "name": "speed",
+          "kotlin_type": "Float",
+          "description": ""
+        },
+        {
+          "name": "bearing",
+          "kotlin_type": "Float",
+          "description": ""
+        },
+        {
+          "name": "verticalAccuracy",
+          "kotlin_type": "Float",
+          "description": ""
+        },
+        {
+          "name": "elapsedRealtimeMillis",
+          "kotlin_type": "Long",
+          "description": ""
+        }
+      ],
+      "WifiInfoData": [
+        {
+          "name": "ssid",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "bssid",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "rssi",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "scanList",
+          "kotlin_type": "List<WifiScan>",
+          "description": ""
+        }
+      ],
+      "WifiScan": [
+        {
+          "name": "ssid",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "bssid",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "rssi",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "capabilities",
+          "kotlin_type": "String",
+          "description": "热点加密与认证能力（如 `[WPA2-PSK-CCMP][RSN-PSK-CCMP][ESS]`），对齐服务端 `WifiScanItemDTO.capabilities` */"
+        }
+      ],
+      "CellTowerData": [
+        {
+          "name": "mcc",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "mnc",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "lac",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "cid",
+          "kotlin_type": "Long",
+          "description": ""
+        },
+        {
+          "name": "psc",
+          "kotlin_type": "Int",
+          "description": ""
+        },
+        {
+          "name": "radio",
+          "kotlin_type": "String",
+          "description": "GSM / WCDMA / LTE / NR；未知为空串 */"
+        }
+      ],
+      "AppEntry": [
+        {
+          "name": "name",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "packageName",
+          "kotlin_type": "String",
+          "description": ""
+        },
+        {
+          "name": "firstInstallTime",
+          "kotlin_type": "Long",
+          "description": ""
+        },
+        {
+          "name": "lastUpdateTime",
+          "kotlin_type": "Long",
+          "description": ""
+        },
+        {
+          "name": "versionName",
+          "kotlin_type": "String",
+          "description": "版本名，缺失为空串 | 同包名版本与官方发布记录不符 → 篡改/二次打包嫁疑 */"
+        },
+        {
+          "name": "versionCode",
+          "kotlin_type": "Long",
+          "description": "版本码（Long，兼容 API 28 前后），取不到为 -1 */"
+        },
+        {
+          "name": "isPreinstalled",
+          "kotlin_type": "Boolean",
+          "description": "是否系统预装（FLAG_SYSTEM，含预装后经商店升级的应用）| 预装应用与用户自装应用分开统计，避免把厂商预装 App 误计为用户偏好 */"
+        },
+        {
+          "name": "installer",
+          "kotlin_type": "String",
+          "description": "安装来源包名，如 com.android.vending（Google Play）、com.bbk.appstore（vivo 应用商店）， 侧载/adb 安装或取不到时为空串 | 侧载比例高、安装来源集中为空 → 测试机/手机农场/黑产环境嫁疑"
+        }
+      ]
+    }
+  },
+  "android_gesture_summary": {
+    "source_path": "/Users/yao/src/work-loan/app-android/device_info/src/main/java/com/quickloan/deviceinfo/GestureRecorder.kt",
+    "gesture_key_count": 30,
+    "gesture_keys": [
+      "downCount",
+      "xStd",
+      "yStd",
+      "pressureAvg",
+      "pressureStd",
+      "sizeAvg",
+      "sizeStd",
+      "touchMajorAvg",
+      "touchMajorStd",
+      "tapDurAvg",
+      "tapDurStd",
+      "intervalAvg",
+      "intervalStd",
+      "swipeCount",
+      "curvatureAvg",
+      "swipeSpeedAvg",
+      "typed",
+      "pasteLike",
+      "typingIntervalAvg",
+      "typingIntervalStd",
+      "nonFingerTool",
+      "virtualDevice",
+      "obscured",
+      "fullObscured",
+      "partialObscured",
+      "deviceIdNeg1",
+      "deviceIdZero",
+      "nonTouchSource",
+      "unverifiedTouch",
+      "inputDevices"
+    ]
+  },
+  "missing_sources": []
+}

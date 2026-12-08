@@ -25,17 +25,25 @@
 
 所有命令均输出结构化 JSON 到 `stdout` 并返回确定性退出码（`0` = PASS / KEEP，`1` = FAIL / DROP）：
 
-1. `uv run sc-model pit-lint --profile <card>`
+1. `uv run sc-model schema-sync --profile <card>`
+   - **全栈语义同步（只读）**：从 `../XYCLoan` Java Entity 与 `../app-android` Kotlin 采集器解析 `<表名>.<字段名>`、30 键手势 JSON 与设备字典结构，生成 `profiles/catalog_<card>_enriched.json` 与 `skills/<card>_multidomain_schema.md`。
+2. `uv run sc-model extract --profile <card> --domains all`
+   - **分域 PIT 只读抽数**：先强制过 Gate 1 AST 检查，再通过环境变量连接只读库抽取 `spine.parquet` + 分域 `domain_*.parquet`。
+3. `uv run sc-model eda --profile <card> [--dataset-dir <dir>]`
+   - **多域自动数据剖析**：统计各域月度 PIT 覆盖率、JSON 键覆盖率、单变量 IV/KS/PSI 排行并生成挖掘假设清单。
+4. `uv run sc-model mine-loop --profile <card> [--domains crc,device,fcr,location]`
+   - **多域自动化特征挖掘 Agent Loop**：按“CRC → 设备 App/手势/环境/图谱 → FCR → 定位 → Fold WoE”批队列自动跑通 Gate 2/3/4/5，产出累积最优 `model_meta.json` 与 Tier-1/Tier-2 上线清单。
+5. `uv run sc-model pit-lint --profile <card> [--domains all]`
    - **Gate 1（PIT SQL 静态 AST 校验）**：检查表白名单、禁用黑名单（含 `order_apply.history_repay_count` / `rcp_crc_risk_control_features.user_label` / `ORDER_SUCCESS`）、明细时间 `< order_apply.create_time` 约束。
-2. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`
+6. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`
    - **Gate 2 + Gate 3（防泄漏哨兵 + 特征质量门控）**：验证时间与实体折间零重叠、Fit/Transform 扰动哨兵不变性、缺失率/方差/共线性/IV/跨月 PSI。
-3. `uv run sc-model evaluate --profile <card> [--candidates f1,f2]`
+7. `uv run sc-model evaluate --profile <card> [--candidates f1,f2]`
    - **Gate 4（Time-CV Keep/Drop 裁判）**：复现现役 Champion 基线，在 3 折 Expanding Time-Split 上评估候选特征，输出 `KEEP` / `DROP` 并追加写入 `runs/experiment_ledger.jsonl`。
-4. `uv run sc-model diagnose --profile <card> [--run-id <id>]`
+8. `uv run sc-model diagnose --profile <card> [--run-id <id>]`
    - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵）及 `diagnostics_summary.json` 供独立 Critic 审图。
-5. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
+9. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
    - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
-6. `uv run sc-model release-oot --profile <card> --version <new_ver>`
+10. `uv run sc-model release-oot --profile <card> --version <new_ver>`
    - **Stage 5（Locked OOT 一次性解封验收）**：评估物理隔离的 OOT 集与 Champion Swap-Set，生成 `model_meta.json`、`parity_golden.json`、`release_report.json`。
 
 ---

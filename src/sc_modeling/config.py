@@ -45,6 +45,24 @@ class CardProfile:
         return (self.project_root / self.raw["candidate"]["default_dataset_path"]).resolve()
 
     @property
+    def default_multidomain_dir(self) -> Path:
+        rel = self.raw["candidate"].get("default_multidomain_dir", "tmp/datasets/multidomain_demo")
+        return (self.project_root / rel).resolve()
+
+    @property
+    def enriched_catalog_path(self) -> Path:
+        rel = self.raw["candidate"].get("enriched_catalog_path", f"profiles/catalog_{self.card_id}_enriched.json")
+        return (self.project_root / rel).resolve()
+
+    @property
+    def domains(self) -> dict[str, dict[str, Any]]:
+        return dict(self.raw.get("domains", {}))
+
+    @property
+    def code_sources(self) -> dict[str, Any]:
+        return dict(self.raw.get("code_sources", {}))
+
+    @property
     def predictor_path(self) -> Path:
         return (self.project_root / "../scorecard-ng/app/algorithm/risk_score_predictor.py").resolve()
 
