@@ -1,0 +1,34 @@
+-- UG A-Card Domain: Install Attribution & Ad Channel
+SELECT
+    oa.id AS order_id,
+    uia.gad_source AS gad_source,
+    uia.utm_source AS utm_source,
+    uia.utm_medium AS utm_medium,
+    uia.decision_seconds AS decision_seconds,
+    uia.quality_score AS quality_score,
+    uia.is_fraud_suspected AS is_fraud_suspected,
+    CASE WHEN uia.gclid IS NOT NULL AND uia.gclid <> '' THEN 1 ELSE 0 END AS has_gclid,
+    TIMESTAMPDIFF(SECOND, FROM_UNIXTIME(uia.install_timestamp), oa.create_time) AS install_to_apply_sec,
+    ue.reg_app_from AS reg_app_from,
+    ue.app_name AS reg_app_name
+FROM order_apply AS oa
+LEFT JOIN user_install_attribution AS uia
+    ON uia.id = (
+        SELECT uia2.id
+        FROM user_install_attribution AS uia2
+        WHERE uia2.user_id = oa.user_id
+          AND uia2.tenant_id = oa.tenant_id
+          AND uia2.create_time < oa.create_time
+        ORDER BY uia2.create_time DESC, uia2.id DESC
+        LIMIT 1
+    )
+LEFT JOIN user_extra AS ue
+    ON ue.user_id = oa.user_id
+    AND ue.tenant_id = oa.tenant_id
+WHERE oa.tenant_id IN (85, 89, 90, 91, 92)
+  AND oa.is_first = 1
+  AND oa.loan_time IS NOT NULL
+  AND oa.id_card IS NOT NULL
+  AND oa.id_card <> ''
+  AND DATE_ADD(oa.first_must_refund_time, INTERVAL 7 DAY) < CURRENT_DATE()
+ORDER BY oa.create_time ASC, oa.id ASC;

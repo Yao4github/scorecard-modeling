@@ -9,8 +9,9 @@
 1. **零 LLM SDK 约束**：`pyproject.toml` 严禁引入任何 LLM API SDK；推理大脑由宿主 Agent 担任，本工程仅提供确定性数据管道、护栏门禁、评估裁判、诊断绘图与产物打包。
 2. **表名与字段名连接规范**：所有文档、SQL、YAML 契约与特征注册表中引用数据库表和字段时，必须统一使用 **`.`** 连接（`<表名>.<字段名>`，如 `order_apply.create_time`、`rcp_crc_risk_control_features.credit_usage_rate`），严禁将 `.` 替换为 `_`。
 3. **跨国与卡种物理隔离**：
-   - **NG（尼日利亚）**：`NGN` / `BVN` / `rcp_crc_*` / `order_apply.tenant_id in (8, 9, 200)`；严禁引用 `radar_dt_phill_customer.*`、`user_wallet_account.*`。
-   - **UG（乌干达）**：`UGX` / `NIN` / `order_apply.tenant_id in (85, 89, 90, 91)`；严禁引用 `rcp_crc_*`、`user_bank_info.*`。
+   - **NG（尼日利亚）**：`NGN` / `BVN` / `rcp_crc_*` / `user_mono_account` / `user_bank_statement_transaction` / `order_apply.tenant_id in (8, 9, 200)`；严禁引用 `radar_dt_phill_customer.*`、`user_wallet_account.*`、`risk_all_result_kyc.*`。
+   - **UG（乌干达）**：`UGX` / `NIN` / `radar_dt_phill_customer` / `user_wallet_account` / `order_apply.tenant_id in (85, 89, 90, 91, 92)`；严禁引用 `rcp_crc_*`、`rcp_fcr_*`、`user_mono_account.*`、`order_apply.bvn_no`。
+   - **双锚点隔离（Anchor Gate）**：`credit_granting`（`ng_a_card` / `ug_a_card`）严禁引用 `user_liveness_log.*`、`face_compare_record.*`、`order_apply.liveness_score` 及 `ORDER_SUCCESS`；仅 `order_approval`（`ng_order_card`）可用。
 4. **统一目标极性（严禁符号反转）**：
    - 所有在本工作台新建的模型统一锁定 **`target_polarity: "bad_is_1"`**（`y = 1` 表示违约坏客 `DPD >= 7`）；
    - 现役冠军 `a_ng_modelv2` 为历史 `good_is_1`（`y = 1` 表示正常好客），评估对比时由 Oracle 自动取 `p_bad = 1.0 - p_good`，严禁与新模型极性混算。
@@ -35,6 +36,8 @@
    - **13 维 Cohort 分类挖掘与贷后归因**：输出分群坏账率概览、切片特征 IV 异质性矩阵、贷前优×贷后劣误放归因 Top 特征及 `sliced_iv_heatmap.png`（严格禁止 `post_loan_rating` / `in_loan_rating` / 内部旧评级进入训练特征）。
 4. `uv run sc-model mine-loop --profile <card> [--domains crc,device,fcr,location]`
    - **多域自动化特征挖掘 Agent Loop**：按“CRC → 设备 App/手势/环境/图谱 → FCR → 定位 → Fold WoE”批队列自动跑通 Gate 2/3/4/5，产出累积最优 `model_meta.json` 与 Tier-1/Tier-2 上线清单。
+5. `uv run sc-model auto-fe --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--max-final-features 35]`
+   - **全生命周期声明式特征自动提取 Loop（v0.5）**：基于 6 大时间安全原语（`event_window`、`funnel_transition`、`co_debt_graph`、`cross_verify`、`mono_tx_miner`、`ug_wallet_panel`）执行 YAML 配方，强制过 Country/Anchor 门禁、稀疏域双轨 `KEEP_CONDITIONAL`（如 NG Mono）及 TreeSHAP 后向剪枝与 Gate 5 线上一致性校验。
 5. `uv run sc-model pit-lint --profile <card> [--domains all]`
    - **Gate 1（PIT SQL 静态 AST 校验）**：检查表白名单、禁用黑名单（含 `order_apply.history_repay_count` / `rcp_crc_risk_control_features.user_label` / `ORDER_SUCCESS`）、明细时间 `< order_apply.create_time` 约束。
 6. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`

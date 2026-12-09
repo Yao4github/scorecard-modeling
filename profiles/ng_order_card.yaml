@@ -1,0 +1,217 @@
+card_id: ng_order_card
+description: "Nigeria Order-Approval Card (Tenant 9, anchor=order_approval)"
+country: NG
+currency: NGN
+anchor_type: order_approval
+natural_person_col: order_apply.bvn_no
+tenant_ids:
+  - 9
+is_new: 1
+database: merge
+
+champion:
+  version: a_ng_modelv2
+  meta_path: ../scorecard-ng/app/algorithm/a_ng_modelv2/model_meta.json
+  target_polarity: good_is_1
+
+candidate:
+  target_polarity: bad_is_1
+  transforms_module: features/ng_a_transforms.py
+  registry_path: features/feature_registry.json
+  pit_sql_path: data/pit_sql/ng_a/domain_order_liveness.sql
+  default_dataset_path: tmp/datasets/ng_order_demo.parquet
+  default_multidomain_dir: tmp/datasets/ng_a_multidomain_demo
+  enriched_catalog_path: profiles/catalog_ng_order_enriched.json
+
+schema_contract:
+  order_id_col: order_apply.id
+  entity_id_col: order_apply.bvn_no
+  anchor_time_col: order_apply.create_time
+  due_date_col: order_apply.first_must_refund_time
+  overdue_days_col: order_apply.overdue_days
+  label_col: label_bad
+  dpd_threshold: 7
+  maturity_buffer_days: 7
+
+allowed_tables:
+  - order_apply
+  - order_extra
+  - user_info
+  - user_extra
+  - user_install_attribution
+  - device_risk_record
+  - device_risk_detail
+  - device_app_dict
+  - device_app_feature
+  - netease_device_risk_check_result
+  - user_phone_device
+  - user_location_record
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - radar_bvn_info_v2
+  - user_bvn_bank_check
+  - user_bvn_modify_info
+  - user_emergent_contact_info
+  - user_mono_account
+  - user_bank_statement_transaction
+  - user_liveness_log
+  - face_compare_record
+  - rcp_crc_risk_control_features
+  - rcp_crc_report
+  - rcp_crc_address_history
+  - rcp_crc_classification_ins_type
+  - rcp_crc_classification_prod_type
+  - rcp_crc_closed_accounts
+  - rcp_crc_contact_history
+  - rcp_crc_credit_facility_history24
+  - rcp_crc_inquiry_history_details
+  - rcp_crc_inquiry_product
+  - rcp_crc_summary_of_performance
+  - rcp_fcr_credit_report
+  - rcp_fcr_credit_account_summary
+  - rcp_fcr_guarantor_count
+  - rcp_fcr_guarantor_details
+  - rcp_fcr_address_history
+  - rcp_fcr_telephone_history
+  - rcp_fcr_employment_history
+
+anchor_forbidden_tables: []
+
+forbidden_tables:
+  - radar_dt_phill_customer
+  - radar_dt_phill_customer_202411
+  - user_wallet_account
+  - user_wallet_acgetmsisdnkycinfo
+  - risk_all_result_kyc
+  - user_features
+
+forbidden_feature_columns:
+  - order_apply.history_repay_count
+  - order_apply.status
+  - order_apply.overdue_days
+  - order_apply.overdue_interest
+  - order_apply.refund_amount
+  - order_apply.last_refund_time
+  - order_apply.extension_amount
+  - order_apply.extension_time
+  - order_apply.reject_time
+  - rcp_crc_risk_control_features.user_label
+  - user_info.score
+  - user_info.is_scored
+
+pit_rules:
+  detail_tables:
+    - order_extra
+    - user_install_attribution
+    - device_risk_record
+    - device_risk_detail
+    - device_app_feature
+    - netease_device_risk_check_result
+    - user_phone_device
+    - user_location_record
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - radar_bvn_info_v2
+    - user_bvn_bank_check
+    - user_bvn_modify_info
+    - user_emergent_contact_info
+    - user_mono_account
+    - user_bank_statement_transaction
+    - user_liveness_log
+    - face_compare_record
+    - rcp_crc_risk_control_features
+    - rcp_crc_report
+    - rcp_fcr_credit_report
+    - rcp_fcr_credit_account_summary
+    - rcp_fcr_guarantor_count
+  device_tables:
+    - device_risk_record
+    - device_risk_detail
+    - device_app_feature
+    - netease_device_risk_check_result
+  anchor_forbidden_columns: []
+  forbidden_string_literals_with_device_risk: []
+
+domains:
+  spine:
+    sql_path: data/pit_sql/ng_a/spine.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Mature sample spine"
+  attribution:
+    sql_path: data/pit_sql/ng_a/domain_attribution.sql
+    tier: Tier-2
+    join_key: order_id
+    granularity: one_to_one
+    description: "App install attribution & ad channel"
+  kyc_verify:
+    sql_path: data/pit_sql/ng_a/domain_kyc_verify.sql
+    tier: Tier-2
+    join_key: order_id
+    granularity: one_to_one
+    description: "KYC submission & cross-verification"
+  co_debt:
+    sql_path: data/pit_sql/ng_a/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Cross-tenant natural-person co-debt history"
+  device_history:
+    sql_path: data/pit_sql/ng_a/domain_device_history.sql
+    tier: Tier-2
+    join_key: order_id
+    granularity: one_to_many
+    description: "Device change & reinstall history"
+  mono:
+    sql_path: data/pit_sql/ng_a/domain_mono.sql
+    tier: Tier-2-Sparse
+    join_key: order_id
+    granularity: one_to_many
+    description: "NG Mono Open Banking transactions"
+  order_liveness:
+    sql_path: data/pit_sql/ng_a/domain_order_liveness.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Order-time liveness, face compare & ORDER_SUCCESS device environment"
+
+code_sources:
+  java_entities:
+    - ../XYCLoan/pigx-visual/loan/loan-app/loan-app-api/src/main/java/com/loan/client/entity/user/UserLivenessLogEntity.java
+    - ../XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/FaceCompareRecordEntity.java
+    - ../XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/device/DeviceRiskRecordEntity.java
+  android_collectors:
+    device_info_kt: ../app-android/device_info/src/main/java/com/quickloan/deviceinfo/DeviceInfo.kt
+    gesture_recorder_kt: ../app-android/device_info/src/main/java/com/quickloan/deviceinfo/GestureRecorder.kt
+
+cv_protocol:
+  n_time_folds: 3
+  meta_val_ratio: 0.10
+  oot_ratio: 0.15
+  min_positive_folds: 2
+  delta_ks_threshold: 0.003
+  delta_auc_threshold: 0.001
+  max_single_fold_drop: 0.005
+
+quality_gates:
+  max_missing_rate: 0.95
+  max_abs_corr: 0.95
+  warn_psi: 0.15
+  max_psi: 0.25
+  min_iv: 0.02
+
+score_scaling:
+  method: PDO_Formula
+  base_score: 600
+  pdo: 50
+  score_min: 300
+  score_max: 850
+  cutoffs: [0.18, 0.23, 0.30, 0.36, 0.42]
+
+stop_conditions:
+  max_feature_rounds: 25
+  max_model_rounds: 15
+  patience: 5
+  same_error_limit: 3
+  max_candidates_per_round: 3

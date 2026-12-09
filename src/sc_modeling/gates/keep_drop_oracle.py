@@ -82,7 +82,17 @@ def build_time_splits(
     """Split dataset chronologically into Dev (expanding time folds), Meta-Val, and Locked OOT."""
     contract = profile.schema_contract
     time_col = "anchor_time" if "anchor_time" in df.columns else str(contract["anchor_time_col"]).split(".")[-1]
-    entity_col = "bvn_number" if "bvn_number" in df.columns else str(contract["entity_id_col"]).split(".")[-1]
+    nat_col = profile.natural_person_col.split(".")[-1]
+    if "natural_person_id" in df.columns:
+        entity_col = "natural_person_id"
+    elif "bvn_number" in df.columns:
+        entity_col = "bvn_number"
+    elif "nin_number" in df.columns:
+        entity_col = "nin_number"
+    elif nat_col in df.columns:
+        entity_col = nat_col
+    else:
+        entity_col = str(contract["entity_id_col"]).split(".")[-1]
 
     sorted_df = df.sort_values(time_col, kind="mergesort").reset_index(drop=True)
     n = len(sorted_df)

@@ -36,6 +36,41 @@
       "granularity": "one_to_many",
       "description": "Pre-order user_location_record GPS & H3 history"
     },
+    "attribution": {
+      "sql_path": "data/pit_sql/ng_a/domain_attribution.sql",
+      "tier": "Tier-2",
+      "join_key": "order_id",
+      "granularity": "one_to_one",
+      "description": "App install attribution, GCLID/UTM & ad channel quality before anchor"
+    },
+    "kyc_verify": {
+      "sql_path": "data/pit_sql/ng_a/domain_kyc_verify.sql",
+      "tier": "Tier-2",
+      "join_key": "order_id",
+      "granularity": "one_to_one",
+      "description": "KYC submission, BVN/bank cross-verification, modify sequence & emergent contact"
+    },
+    "co_debt": {
+      "sql_path": "data/pit_sql/ng_a/domain_co_debt.sql",
+      "tier": "Tier-1",
+      "join_key": "order_id",
+      "granularity": "one_to_many",
+      "description": "Cross-tenant natural-person co-debt history strictly before anchor_time"
+    },
+    "device_history": {
+      "sql_path": "data/pit_sql/ng_a/domain_device_history.sql",
+      "tier": "Tier-2",
+      "join_key": "order_id",
+      "granularity": "one_to_many",
+      "description": "Device change & app_instance_id reinstall logs strictly before anchor_time"
+    },
+    "mono": {
+      "sql_path": "data/pit_sql/ng_a/domain_mono.sql",
+      "tier": "Tier-2-Sparse",
+      "join_key": "order_id",
+      "granularity": "one_to_many",
+      "description": "NG user-authorized Mono Open Banking account & cashflow transactions (strictly NG)"
+    },
     "slices": {
       "sql_path": "data/pit_sql/ng_a/domain_slices.sql",
       "tier": "Analysis-Only",
@@ -1767,6 +1802,515 @@
           "java_field": "delFlag",
           "java_type": "String",
           "description": "0-正常，1-删除"
+        }
+      ]
+    },
+    "user_install_attribution": {
+      "table_name": "user_install_attribution",
+      "description": "Google Install Referrer归因数据表",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/boss-growth/boss-growth-api/src/main/java/com/loan/boss/growth/entity/user/UserInstallAttributionEntity.java",
+      "field_count": 17,
+      "fields": [
+        {
+          "canonical": "user_install_attribution.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "id"
+        },
+        {
+          "canonical": "user_install_attribution.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "tenant_id"
+        },
+        {
+          "canonical": "user_install_attribution.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "user_id"
+        },
+        {
+          "canonical": "user_install_attribution.gclid",
+          "column": "gclid",
+          "java_field": "gclid",
+          "java_type": "String",
+          "description": "gclid"
+        },
+        {
+          "canonical": "user_install_attribution.gbraid",
+          "column": "gbraid",
+          "java_field": "gbraid",
+          "java_type": "String",
+          "description": "隐私沙盒归因ID gbraid"
+        },
+        {
+          "canonical": "user_install_attribution.gad_source",
+          "column": "gad_source",
+          "java_field": "gadSource",
+          "java_type": "Integer",
+          "description": "gad_source 5=Search,1=Display,3=Video"
+        },
+        {
+          "canonical": "user_install_attribution.utm_source",
+          "column": "utm_source",
+          "java_field": "utmSource",
+          "java_type": "String",
+          "description": "utm来源"
+        },
+        {
+          "canonical": "user_install_attribution.utm_medium",
+          "column": "utm_medium",
+          "java_field": "utmMedium",
+          "java_type": "String",
+          "description": "utm媒介"
+        },
+        {
+          "canonical": "user_install_attribution.utm_term",
+          "column": "utm_term",
+          "java_field": "utmTerm",
+          "java_type": "String",
+          "description": "utm付费搜索关键词"
+        },
+        {
+          "canonical": "user_install_attribution.click_timestamp",
+          "column": "click_timestamp",
+          "java_field": "clickTimestamp",
+          "java_type": "Long",
+          "description": ""
+        },
+        {
+          "canonical": "user_install_attribution.install_timestamp",
+          "column": "install_timestamp",
+          "java_field": "installTimestamp",
+          "java_type": "Long",
+          "description": ""
+        },
+        {
+          "canonical": "user_install_attribution.install_version",
+          "column": "install_version",
+          "java_field": "installVersion",
+          "java_type": "String",
+          "description": "安装版本号"
+        },
+        {
+          "canonical": "user_install_attribution.decision_seconds",
+          "column": "decision_seconds",
+          "java_field": "decisionSeconds",
+          "java_type": "Integer",
+          "description": ""
+        },
+        {
+          "canonical": "user_install_attribution.quality_score",
+          "column": "quality_score",
+          "java_field": "qualityScore",
+          "java_type": "Integer",
+          "description": "0-200用户质量评分"
+        },
+        {
+          "canonical": "user_install_attribution.is_fraud_suspected",
+          "column": "is_fraud_suspected",
+          "java_field": "isFraudSuspected",
+          "java_type": "Boolean",
+          "description": "是否疑似欺诈"
+        },
+        {
+          "canonical": "user_install_attribution.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "create_time"
+        },
+        {
+          "canonical": "user_install_attribution.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "create_time"
+        }
+      ]
+    },
+    "user_device_update_log": {
+      "table_name": "user_device_update_log",
+      "description": "",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/loan-app/loan-app-api/src/main/java/com/loan/client/entity/user/UserDeviceUpdateLogEntity.java",
+      "field_count": 7,
+      "fields": [
+        {
+          "canonical": "user_device_update_log.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "public class UserDeviceUpdateLogEntity { private Long id; 租户 id"
+        },
+        {
+          "canonical": "user_device_update_log.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "用户 id"
+        },
+        {
+          "canonical": "user_device_update_log.old_device_id",
+          "column": "old_device_id",
+          "java_field": "oldDeviceId",
+          "java_type": "String",
+          "description": "老的设备 id"
+        },
+        {
+          "canonical": "user_device_update_log.new_device_id",
+          "column": "new_device_id",
+          "java_field": "newDeviceId",
+          "java_type": "String",
+          "description": "新的设备 id"
+        },
+        {
+          "canonical": "user_device_update_log.is_from_net_ease",
+          "column": "is_from_net_ease",
+          "java_field": "isFromNetEase",
+          "java_type": "Integer",
+          "description": "新的设备 id 是否来源于网易 <br/> 0:否;1:是;"
+        },
+        {
+          "canonical": "user_device_update_log.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "user_device_update_log.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        }
+      ]
+    },
+    "user_app_instance_id_update_log": {
+      "table_name": "user_app_instance_id_update_log",
+      "description": "",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/loan-app/loan-app-api/src/main/java/com/loan/client/entity/user/UserAppInstanceIdUpdateLogEntity.java",
+      "field_count": 8,
+      "fields": [
+        {
+          "canonical": "user_app_instance_id_update_log.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "public class UserAppInstanceIdUpdateLogEntity { private Long id; 租户 id"
+        },
+        {
+          "canonical": "user_app_instance_id_update_log.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "用户 id"
+        },
+        {
+          "canonical": "user_app_instance_id_update_log.phone",
+          "column": "phone",
+          "java_field": "phone",
+          "java_type": "String",
+          "description": "手机号"
+        },
+        {
+          "canonical": "user_app_instance_id_update_log.old_app_instance_id",
+          "column": "old_app_instance_id",
+          "java_field": "oldAppInstanceId",
+          "java_type": "String",
+          "description": "老的设备 id"
+        },
+        {
+          "canonical": "user_app_instance_id_update_log.new_app_instance_id",
+          "column": "new_app_instance_id",
+          "java_field": "newAppInstanceId",
+          "java_type": "String",
+          "description": "新的设备 id"
+        },
+        {
+          "canonical": "user_app_instance_id_update_log.device_id",
+          "column": "device_id",
+          "java_field": "deviceId",
+          "java_type": "String",
+          "description": "网易设备指纹 id"
+        },
+        {
+          "canonical": "user_app_instance_id_update_log.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间"
+        },
+        {
+          "canonical": "user_app_instance_id_update_log.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间"
+        }
+      ]
+    },
+    "user_mono_account": {
+      "table_name": "user_mono_account",
+      "description": "",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/mono/UserMonoAccountEntity.java",
+      "field_count": 18,
+      "fields": [
+        {
+          "canonical": "user_mono_account.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "用户 Mono 开放银行账户绑定表实体 public class UserMonoAccountEntity implements Serializable { private static final long serialVersionUID = 1L; 主键ID */"
+        },
+        {
+          "canonical": "user_mono_account.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID(标明授权所属Mono密钥通道) */"
+        },
+        {
+          "canonical": "user_mono_account.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "用户ID */"
+        },
+        {
+          "canonical": "user_mono_account.bvn",
+          "column": "bvn",
+          "java_field": "bvn",
+          "java_type": "String",
+          "description": "平台已认证的11位完整BVN(自然人归集键) */"
+        },
+        {
+          "canonical": "user_mono_account.mono_account_id",
+          "column": "mono_account_id",
+          "java_field": "monoAccountId",
+          "java_type": "String",
+          "description": "Mono永久账户标识 */"
+        },
+        {
+          "canonical": "user_mono_account.institution_name",
+          "column": "institution_name",
+          "java_field": "institutionName",
+          "java_type": "String",
+          "description": "开户行名称 */"
+        },
+        {
+          "canonical": "user_mono_account.bank_code",
+          "column": "bank_code",
+          "java_field": "bankCode",
+          "java_type": "String",
+          "description": "NIBSS银行编码 */"
+        },
+        {
+          "canonical": "user_mono_account.account_number",
+          "column": "account_number",
+          "java_field": "accountNumber",
+          "java_type": "String",
+          "description": "银行账号 */"
+        },
+        {
+          "canonical": "user_mono_account.account_name",
+          "column": "account_name",
+          "java_field": "accountName",
+          "java_type": "String",
+          "description": "银行户名 */"
+        },
+        {
+          "canonical": "user_mono_account.account_type",
+          "column": "account_type",
+          "java_field": "accountType",
+          "java_type": "String",
+          "description": "账户类型(如Savings/Current) */"
+        },
+        {
+          "canonical": "user_mono_account.currency",
+          "column": "currency",
+          "java_field": "currency",
+          "java_type": "String",
+          "description": "币种 */"
+        },
+        {
+          "canonical": "user_mono_account.mono_bvn_suffix",
+          "column": "mono_bvn_suffix",
+          "java_field": "monoBvnSuffix",
+          "java_type": "String",
+          "description": "Mono返回的BVN(通常为后4位, 用于与bvn比对审计) */"
+        },
+        {
+          "canonical": "user_mono_account.balance_amount",
+          "column": "balance_amount",
+          "java_field": "balanceAmount",
+          "java_type": "BigDecimal",
+          "description": "最近同步账户余额(NGN) */"
+        },
+        {
+          "canonical": "user_mono_account.auth_status",
+          "column": "auth_status",
+          "java_field": "authStatus",
+          "java_type": "Integer",
+          "description": "授权状态: 1=CONNECTED, 2=REAUTH_REQUIRED, 3=UNLINKED */"
+        },
+        {
+          "canonical": "user_mono_account.data_status",
+          "column": "data_status",
+          "java_field": "dataStatus",
+          "java_type": "String",
+          "description": "数据同步状态: PROCESSING/AVAILABLE/FAILED */"
+        },
+        {
+          "canonical": "user_mono_account.last_sync_time",
+          "column": "last_sync_time",
+          "java_field": "lastSyncTime",
+          "java_type": "LocalDateTime",
+          "description": "最近一次数据同步成功时间 */"
+        },
+        {
+          "canonical": "user_mono_account.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "创建时间 */"
+        },
+        {
+          "canonical": "user_mono_account.update_time",
+          "column": "update_time",
+          "java_field": "updateTime",
+          "java_type": "LocalDateTime",
+          "description": "更新时间 */"
+        }
+      ]
+    },
+    "user_bank_statement_transaction": {
+      "table_name": "user_bank_statement_transaction",
+      "description": "",
+      "source_path": "/Users/yao/src/work-loan/XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/user/UserBankStatementTransactionEntity.java",
+      "field_count": 17,
+      "fields": [
+        {
+          "canonical": "user_bank_statement_transaction.id",
+          "column": "id",
+          "java_field": "id",
+          "java_type": "Long",
+          "description": "用户开放银行流水交易明细表实体(支持多渠道按BVN跨租户SQL统计) public class UserBankStatementTransactionEntity implements Serializable { private static final long serialVersionUID = 1L; 主键ID */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.channel_code",
+          "column": "channel_code",
+          "java_field": "channelCode",
+          "java_type": "String",
+          "description": "流水渠道标识(如 MONO/OKRA) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.tenant_id",
+          "column": "tenant_id",
+          "java_field": "tenantId",
+          "java_type": "Long",
+          "description": "租户ID(兼容单租户报表隔离) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.user_id",
+          "column": "user_id",
+          "java_field": "userId",
+          "java_type": "Long",
+          "description": "用户ID */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.bvn",
+          "column": "bvn",
+          "java_field": "bvn",
+          "java_type": "String",
+          "description": "平台已认证的11位完整BVN(跨租户SQL统计核心键) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.channel_account_id",
+          "column": "channel_account_id",
+          "java_field": "channelAccountId",
+          "java_type": "String",
+          "description": "渠道账户ID */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.task_id",
+          "column": "task_id",
+          "java_field": "taskId",
+          "java_type": "Long",
+          "description": "首次入库关联任务ID */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.channel_tx_id",
+          "column": "channel_tx_id",
+          "java_field": "channelTxId",
+          "java_type": "String",
+          "description": "渠道交易唯一ID */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.tx_type",
+          "column": "tx_type",
+          "java_field": "txType",
+          "java_type": "String",
+          "description": "交易方向: credit=入账, debit=出账 */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.amount",
+          "column": "amount",
+          "java_field": "amount",
+          "java_type": "BigDecimal",
+          "description": "交易金额(NGN, amount_kobo / 100) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.amount_kobo",
+          "column": "amount_kobo",
+          "java_field": "amountKobo",
+          "java_type": "Long",
+          "description": "原始交易金额(Kobo) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.balance",
+          "column": "balance",
+          "java_field": "balance",
+          "java_type": "BigDecimal",
+          "description": "交易后账户余额(NGN, 允许NULL) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.category",
+          "column": "category",
+          "java_field": "category",
+          "java_type": "String",
+          "description": "交易分类(如bank_charges/unknown) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.narration",
+          "column": "narration",
+          "java_field": "narration",
+          "java_type": "String",
+          "description": "交易摘要/附言 */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.tx_time",
+          "column": "tx_time",
+          "java_field": "txTime",
+          "java_type": "LocalDateTime",
+          "description": "交易发生时间(由ISO 8601转换) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.tx_date",
+          "column": "tx_date",
+          "java_field": "txDate",
+          "java_type": "LocalDate",
+          "description": "交易日期(冗余字段, 加速按日/月GROUP BY) */"
+        },
+        {
+          "canonical": "user_bank_statement_transaction.create_time",
+          "column": "create_time",
+          "java_field": "createTime",
+          "java_type": "LocalDateTime",
+          "description": "入库时间 */"
         }
       ]
     }

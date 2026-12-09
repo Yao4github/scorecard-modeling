@@ -16,12 +16,18 @@ from sc_modeling.config import CardProfile, load_profile
 from sc_modeling.critic.oot_release import release_on_locked_oot
 from sc_modeling.critic.plot_diagnostics import generate_diagnostics
 from sc_modeling.data.extractor import extract_domains_from_db
-from sc_modeling.demo_data import generate_ng_a_demo_dataset, generate_ng_a_multidomain_demo
+from sc_modeling.demo_data import (
+    generate_ng_a_demo_dataset,
+    generate_ng_a_multidomain_demo,
+    generate_ng_full_lifecycle_demo,
+    generate_ug_full_lifecycle_demo,
+)
 from sc_modeling.eda.profiler import run_multidomain_eda
 from sc_modeling.gates.feature_quality import evaluate_feature_quality
 from sc_modeling.gates.keep_drop_oracle import build_time_splits, evaluate_round
 from sc_modeling.gates.leakage_sentinel import run_gate2_checks
 from sc_modeling.gates.parity_gate import verify_model_parity
+from sc_modeling.loop.auto_fe_loop import run_auto_fe_loop
 from sc_modeling.loop.feature_loop import run_multidomain_feature_loop
 from sc_modeling.miners.multidomain_assembler import load_multidomain_bundle
 from sc_modeling.pit.sql_lint import lint_all_domain_sqls, lint_pit_sql_file
@@ -56,11 +62,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sc-model", description="Scorecard modeling deterministic CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_demo = sub.add_parser("demo-data", help="Generate synthetic NG A-Card dataset into ./tmp/datasets/")
+    p_demo = sub.add_parser("demo-data", help="Generate synthetic dataset into ./tmp/datasets/")
     p_demo.add_argument("--profile", default="ng_a_card")
     p_demo.add_argument("--rows", type=int, default=3000)
     p_demo.add_argument("--output", default=None)
     p_demo.add_argument("--multidomain", action="store_true")
+    p_demo.add_argument("--lifecycle", action="store_true")
 
     p_sync = sub.add_parser("schema-sync", help="Sync read-only schemas from XYCLoan & app-android")
     p_sync.add_argument("--profile", required=True)
@@ -88,6 +95,16 @@ def main(argv: list[str] | None = None) -> int:
     p_loop.add_argument("--domains", default="crc,device,fcr,location")
     p_loop.add_argument("--max-rounds", type=int, default=8)
     p_loop.add_argument("--run-id", default=None)
+
+    p_autofe = sub.add_parser(
+        "auto-fe",
+        help="Run full-lifecycle declarative YAML recipe auto-FE with Conditional Lift & SHAP pruning",
+    )
+    p_autofe.add_argument("--profile", required=True)
+    p_autofe.add_argument("--dataset-dir", default=None)
+    p_autofe.add_argument("--recipe", default=None)
+    p_autofe.add_argument("--max-final-features", type=int, default=35)
+    p_autofe.add_argument("--run-id", default=None)
 
     p_lint = sub.add_parser("pit-lint", help="Gate 1: AST lint PIT SQL")
     p_lint.add_argument("--profile", required=True)
@@ -127,7 +144,22 @@ def main(argv: list[str] | None = None) -> int:
     profile = load_profile(args.profile)
 
     if args.command == "demo-data":
-        if args.multidomain:
+        if args.lifecycle:
+            out_dir = Path(args.output).resolve() if args.output else profile.default_multidomain_dir
+            if profile.country == "UG":
+                saved_dir = generate_ug_full_lifecycle_demo(out_dir, n_rows=args.rows)
+            else:
+                saved_dir = generate_ng_full_lifecycle_demo(out_dir, n_rows=args.rows)
+            _print_json(
+                {
+                    "passed": True,
+                    "lifecycle": True,
+                    "country": profile.country,
+                    "dataset_dir": str(saved_dir),
+                    "rows": args.rows,
+                }
+            )
+        elif args.multidomain:
             out_dir = Path(args.output).resolve() if args.output else profile.default_multidomain_dir
             saved_dir = generate_ng_a_multidomain_demo(out_dir, n_rows=args.rows)
             _print_json({"passed": True, "multidomain": True, "dataset_dir": str(saved_dir), "rows": args.rows})
@@ -191,6 +223,19 @@ def main(argv: list[str] | None = None) -> int:
             profile=profile,
             domains=doms,
             max_rounds=args.max_rounds,
+            run_id=args.run_id,
+        )
+        _print_json(res)
+        return 0 if res["passed"] else 1
+
+    if args.command == "auto-fe":
+        ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
+        rec = Path(args.recipe).resolve() if args.recipe else None
+        res = run_auto_fe_loop(
+            dataset_dir=ds_dir,
+            profile=profile,
+            recipe_path=rec,
+            max_final_features=args.max_final_features,
             run_id=args.run_id,
         )
         _print_json(res)

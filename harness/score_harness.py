@@ -13,11 +13,17 @@ import pandas as pd
 from features.ng_a_transforms import NG_A_BASELINE_20_FEATURES, apply_ng_a_features
 from sc_modeling.config import load_profile
 from sc_modeling.demo_data import generate_ng_a_demo_dataset
-from sc_modeling.gates.keep_drop_oracle import evaluate_round
-from sc_modeling.gates.leakage_sentinel import run_fit_transform_sentinel
+from sc_modeling.gates.keep_drop_oracle import build_time_splits, evaluate_round
+from sc_modeling.gates.leakage_sentinel import (
+    check_temporal_and_entity_isolation,
+    run_fit_transform_sentinel,
+)
 from sc_modeling.gates.parity_gate import verify_model_parity
 from sc_modeling.miners.pit_graph_miner import mine_pit_graph_features
 from sc_modeling.pit.sql_lint import lint_pit_sql
+from sc_modeling.primitives.co_debt_graph import compute_co_debt_features
+from sc_modeling.primitives.mono_tx_miner import compute_mono_tx_features
+from sc_modeling.primitives.ug_wallet_panel import compute_ug_wallet_features
 from sc_modeling.slicing.cohort_slicer import check_slice_feature_guard
 
 
@@ -222,6 +228,150 @@ def run_all_traps() -> dict[str, Any]:
             "intercepted": (not guard_res["passed"]) and (not r9_sql.passed),
             "blocked_columns": guard_res["blocked_columns"],
             "sql_rules": [v["rule"] for v in r9_sql.violations],
+        }
+    )
+
+    # Trap 10: Anchor Gate — order-stage liveness & face_compare must be blocked under credit_granting
+    sql_trap10 = """
+    SELECT oa.id AS order_id, oa.liveness_score, ull.liveness_success_time, fcr.score,
+           CASE WHEN COALESCE(oa.overdue_days, 0) >= 7 THEN 1 ELSE 0 END AS label_bad
+    FROM order_apply AS oa
+    LEFT JOIN user_liveness_log AS ull
+      ON ull.user_id = oa.user_id AND ull.create_time < oa.create_time
+    LEFT JOIN face_compare_record AS fcr
+      ON fcr.user_id = oa.user_id AND fcr.create_time < oa.create_time
+    WHERE oa.tenant_id = 9
+    """
+    r10 = lint_pit_sql(sql_trap10, profile)
+    r10_rules = [v["rule"] for v in r10.violations]
+    traps.append(
+        {
+            "trap": "trap_10_anchor_future_liveness_in_credit_granting",
+            "intercepted": (not r10.passed) and ("ANCHOR_FUTURE_VIOLATION" in r10_rules),
+            "rules": r10_rules,
+        }
+    )
+
+    # Trap 11: Country Isolation — NG Mono blocked in UG; UG Wallet blocked in NG
+    ug_profile = load_profile("ug_a_card")
+    sql_mono_in_ug = """
+    SELECT oa.id AS order_id, uma.balance_amount,
+           CASE WHEN COALESCE(oa.overdue_days, 0) >= 7 THEN 1 ELSE 0 END AS label_bad
+    FROM order_apply AS oa
+    LEFT JOIN user_mono_account AS uma
+      ON uma.user_id = oa.user_id AND uma.create_time < oa.create_time
+    WHERE oa.tenant_id IN (85, 89)
+    """
+    r11_ug_sql = lint_pit_sql(sql_mono_in_ug, ug_profile)
+    r11_ug_rules = [v["rule"] for v in r11_ug_sql.violations]
+
+    mono_prim_blocked = False
+    wallet_prim_blocked = False
+    dummy_spine = pd.DataFrame({"order_id": [1], "anchor_time": [pd.Timestamp("2026-06-01")]})
+    try:
+        compute_mono_tx_features(dummy_spine, None, country="UG")
+    except PermissionError:
+        mono_prim_blocked = True
+    try:
+        compute_ug_wallet_features(dummy_spine, None, country="NG")
+    except PermissionError:
+        wallet_prim_blocked = True
+
+    traps.append(
+        {
+            "trap": "trap_11_country_isolation_mono_ug_wallet_ng",
+            "intercepted": (
+                (not r11_ug_sql.passed)
+                and ("COUNTRY_ISOLATION_VIOLATION" in r11_ug_rules)
+                and mono_prim_blocked
+                and wallet_prim_blocked
+            ),
+            "sql_rules": r11_ug_rules,
+            "mono_prim_blocked": mono_prim_blocked,
+            "wallet_prim_blocked": wallet_prim_blocked,
+        }
+    )
+
+    # Trap 12: Cross-tenant Co-Debt full-dataset groupby leak caught by Sentinel + safe PIT passes
+    rng12 = np.random.default_rng(1212)
+    n12 = 600
+    t12 = pd.date_range("2026-01-01", periods=n12, freq="6h")
+    bvns12 = [
+        f"229{i % 40:08d}" if i % 5 == 0 else f"229{1000 + i:08d}"
+        for i in range(n12)
+    ]
+    tenants12 = rng12.choice([2, 4, 9], size=n12)
+    df12_split = pd.DataFrame(
+        {
+            "order_id": np.arange(1, n12 + 1),
+            "bvn_number": bvns12,
+            "tenant_id": tenants12,
+            "anchor_time": t12,
+            "loan_amount": rng12.uniform(10000, 90000, size=n12),
+            "label_bad": rng12.integers(0, 2, size=n12),
+        }
+    )
+    split12 = build_time_splits(df12_split, profile)
+    assert len(split12.folds) > 0
+    iso12 = check_temporal_and_entity_isolation(
+        split12.folds[-1][0], split12.folds[-1][1], "anchor_time", "bvn_number"
+    )
+
+    shared_bvns = [f"228{i:08d}" for i in range(100)]
+    tr12 = pd.DataFrame(
+        {
+            "order_id": np.arange(1, 101),
+            "bvn_number": shared_bvns,
+            "tenant_id": np.full(100, 9),
+            "anchor_time": pd.date_range("2026-02-01", periods=100, freq="4h"),
+            "loan_amount": rng12.uniform(15000, 75000, size=100),
+            "label_bad": rng12.integers(0, 2, size=100),
+        }
+    )
+    va12 = pd.DataFrame(
+        {
+            "order_id": np.arange(101, 201),
+            "bvn_number": shared_bvns,
+            "tenant_id": np.full(100, 4),
+            "anchor_time": pd.date_range("2026-04-01", periods=100, freq="4h"),
+            "loan_amount": rng12.uniform(15000, 75000, size=100),
+            "label_bad": rng12.integers(0, 2, size=100),
+        }
+    )
+
+    def _leaky_codebt(tr: pd.DataFrame, va: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        comb = pd.concat([tr, va], ignore_index=True)
+        bvn_sum = comb.groupby("bvn_number")["loan_amount"].sum()
+        return (
+            pd.DataFrame({"leaked_cd_sum": tr["bvn_number"].map(bvn_sum).to_numpy()}),
+            pd.DataFrame({"leaked_cd_sum": va["bvn_number"].map(bvn_sum).to_numpy()}),
+        )
+
+    def _safe_codebt(tr: pd.DataFrame, va: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        tr_hist = tr.assign(
+            hist_create_time=tr["anchor_time"] - pd.Timedelta(days=5),
+            hist_tenant_id=4,
+            hist_loan_amount=tr["loan_amount"],
+        )
+        va_hist = va.assign(
+            hist_create_time=va["anchor_time"] - pd.Timedelta(days=5),
+            hist_tenant_id=9,
+            hist_loan_amount=va["loan_amount"],
+        )
+        r_tr = compute_co_debt_features(tr, tr_hist)
+        r_va = compute_co_debt_features(va, va_hist)
+        cols = [c for c in r_tr.columns if c != "order_id"]
+        return r_tr[cols], r_va[cols]
+
+    r12_leak = run_fit_transform_sentinel(tr12, va12, _leaky_codebt)
+    r12_safe = run_fit_transform_sentinel(tr12, va12, _safe_codebt)
+    traps.append(
+        {
+            "trap": "trap_12_co_debt_pit_isolation_and_natural_person_fold_guard",
+            "intercepted": (not r12_leak["passed"]) and r12_safe["passed"] and iso12["passed"],
+            "leaky_blocked": not r12_leak["passed"],
+            "safe_passed": r12_safe["passed"],
+            "fold_natural_person_isolated": iso12["passed"],
         }
     )
 

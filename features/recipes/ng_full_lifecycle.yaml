@@ -1,0 +1,119 @@
+recipe_id: ng_full_lifecycle
+country: NG
+description: "Nigeria Full-Lifecycle Feature Recipe across Attribution, Device, KYC Cross-Verify, Co-Debt, Device History, Mono, and Order Liveness"
+
+steps:
+  - name: attribution_funnel
+    domain: attribution
+    primitive: funnel_transition
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: attr
+      unit_map:
+        click_timestamp: unix_sec
+        install_timestamp: unix_sec
+        anchor_time: datetime
+      transitions:
+        - from_col: click_timestamp
+          to_col: install_timestamp
+          out_col: attr_click_to_install_sec
+          rush_lt_sec: 15
+      passthrough_numeric_cols:
+        - install_to_apply_sec
+        - decision_seconds
+        - quality_score
+        - is_fraud_suspected
+        - has_gclid
+        - has_appsflyer_id
+        - gad_source
+
+  - name: kyc_bvn_cross_verify
+    domain: kyc_verify
+    primitive: cross_verify
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: kyc_ng
+      checks:
+        - left_cols: [kyc_first_name, kyc_sur_name]
+          right_cols: [bvn_first_name, bvn_last_name]
+          mode: name_token_jaccard
+          out_col: kyc_ng_bvn_name_jaccard
+        - left_cols: [kyc_birthday]
+          right_cols: [bvn_dob]
+          mode: exact_date
+          out_col: kyc_ng_dob_exact_match
+        - left_cols: [kyc_bvn_phone]
+          right_cols: [bvn_radar_phone]
+          mode: phone_last9
+          out_col: kyc_ng_phone_exact_match
+      passthrough_numeric_cols:
+        - bvn_bank_check_status
+        - bvn_modify_seq
+        - emergent_contact_cnt
+        - emergent_distinct_phone_cnt
+        - selfie_status
+        - pic_status
+
+  - name: cross_tenant_bvn_co_debt
+    domain: co_debt
+    primitive: co_debt_graph
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: ng_cd
+      hist_time_col: hist_create_time
+      hist_tenant_col: hist_tenant_id
+      hist_amt_col: hist_loan_amount
+      hist_due_col: hist_first_must_refund_time
+
+  - name: device_swap_window
+    domain: device_history
+    primitive: event_window
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: ng_dhist_swap
+      time_col: swap_event_time
+      group_col: new_device_id
+      windows_days: [7, 30, 90]
+
+  - name: app_reinstall_funnel
+    domain: device_history
+    primitive: funnel_transition
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: ng_dhist
+      passthrough_numeric_cols:
+        - device_swap_cnt
+        - app_reinstall_cnt
+        - distinct_swap_device_cnt
+        - netease_risk_level
+        - netease_boot_count
+        - netease_check_adb
+        - netease_is_fake_cam
+
+  - name: mono_cashflow_sparse
+    domain: mono
+    primitive: mono_tx_miner
+    allowed_anchors: [credit_granting, order_approval]
+    params: {}
+
+  - name: order_liveness_approval_only
+    domain: order_liveness
+    primitive: funnel_transition
+    allowed_anchors: [order_approval]
+    params:
+      prefix: ord_live
+      unit_map:
+        liveness_start_time: datetime
+        liveness_success_time: datetime
+        launch_order_apply_time: datetime
+      transitions:
+        - from_col: liveness_start_time
+          to_col: liveness_success_time
+          out_col: ord_live_duration_sec
+          rush_lt_sec: 3
+      passthrough_numeric_cols:
+        - order_liveness_score
+        - face_compare_matched
+        - face_compare_score
+        - order_dev_is_rooted
+        - order_dev_is_emulator

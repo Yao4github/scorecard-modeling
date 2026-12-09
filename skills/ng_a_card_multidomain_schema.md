@@ -15,6 +15,11 @@
 | `rcp_fcr_credit_report` | 6 | FirstCentral征信报告主表 |
 | `rcp_fcr_credit_account_summary` | 7 | 信用账户摘要表 |
 | `rcp_fcr_guarantor_count` | 7 | FirstCentral担保人数量表 |
+| `user_install_attribution` | 17 | Google Install Referrer归因数据表 |
+| `user_device_update_log` | 7 |  |
+| `user_app_instance_id_update_log` | 8 |  |
+| `user_mono_account` | 18 |  |
+| `user_bank_statement_transaction` | 17 |  |
 
 ## 2. C 端 `GestureRecorder.summary()` 精确键名（共 30 键）
 
@@ -27,4 +32,9 @@
 - **`device`** (`Tier-2`, `one_to_one`): Pre-order device risk scalars, JSON payloads (app_list, gesture, wifi, hooks), app features, legacy phone device
 - **`fcr`** (`Tier-2`, `one_to_one`): FirstCentral credit report, account summary & guarantor counts
 - **`location`** (`Tier-2`, `one_to_many`): Pre-order user_location_record GPS & H3 history
+- **`attribution`** (`Tier-2`, `one_to_one`): App install attribution, GCLID/UTM & ad channel quality before anchor
+- **`kyc_verify`** (`Tier-2`, `one_to_one`): KYC submission, BVN/bank cross-verification, modify sequence & emergent contact
+- **`co_debt`** (`Tier-1`, `one_to_many`): Cross-tenant natural-person co-debt history strictly before anchor_time
+- **`device_history`** (`Tier-2`, `one_to_many`): Device change & app_instance_id reinstall logs strictly before anchor_time
+- **`mono`** (`Tier-2-Sparse`, `one_to_many`): NG user-authorized Mono Open Banking account & cashflow transactions (strictly NG)
 - **`slices`** (`Analysis-Only`, `one_to_one`): 13-dimension cohort slicing & post-loan attribution frame (NEVER enter training features)

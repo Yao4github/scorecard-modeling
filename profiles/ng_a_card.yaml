@@ -1,7 +1,9 @@
 card_id: ng_a_card
-description: "Nigeria First-Loan A-Card (Tenant 9, is_new=1)"
+description: "Nigeria First-Loan A-Card (Tenant 9, is_new=1, anchor=credit_granting)"
 country: NG
 currency: NGN
+anchor_type: credit_granting
+natural_person_col: order_apply.bvn_no
 tenant_ids:
   - 9
 is_new: 1
@@ -51,6 +53,17 @@ allowed_tables:
   - device_app_feature
   - user_phone_device
   - user_location_record
+  - user_install_attribution
+  - user_extra
+  - netease_device_risk_check_result
+  - radar_bvn_info_v2
+  - user_bvn_bank_check
+  - user_bvn_modify_info
+  - user_emergent_contact_info
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - user_mono_account
+  - user_bank_statement_transaction
   - rcp_fcr_credit_report
   - rcp_fcr_credit_account_summary
   - rcp_fcr_guarantor_count
@@ -59,9 +72,16 @@ allowed_tables:
   - rcp_fcr_telephone_history
   - rcp_fcr_employment_history
 
+anchor_forbidden_tables:
+  - user_liveness_log
+  - face_compare_record
+
 forbidden_tables:
   - radar_dt_phill_customer
+  - radar_dt_phill_customer_202411
   - user_wallet_account
+  - user_wallet_acgetmsisdnkycinfo
+  - risk_all_result_kyc
   - user_features
 
 forbidden_feature_columns:
@@ -96,6 +116,16 @@ pit_rules:
     - device_app_feature
     - user_phone_device
     - user_location_record
+    - user_install_attribution
+    - netease_device_risk_check_result
+    - radar_bvn_info_v2
+    - user_bvn_bank_check
+    - user_bvn_modify_info
+    - user_emergent_contact_info
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - user_mono_account
+    - user_bank_statement_transaction
     - rcp_fcr_credit_report
     - rcp_fcr_credit_account_summary
     - rcp_fcr_guarantor_count
@@ -107,6 +137,11 @@ pit_rules:
     - device_risk_record
     - device_risk_detail
     - device_app_feature
+    - netease_device_risk_check_result
+  anchor_forbidden_columns:
+    - order_apply.liveness_score
+    - order_apply.machine_review_time
+    - order_apply.personnel_review_time
   forbidden_string_literals_with_device_risk:
     - ORDER_SUCCESS
 
@@ -141,6 +176,36 @@ domains:
     join_key: order_id
     granularity: one_to_many
     description: "Pre-order user_location_record GPS & H3 history"
+  attribution:
+    sql_path: data/pit_sql/ng_a/domain_attribution.sql
+    tier: Tier-2
+    join_key: order_id
+    granularity: one_to_one
+    description: "App install attribution, GCLID/UTM & ad channel quality before anchor"
+  kyc_verify:
+    sql_path: data/pit_sql/ng_a/domain_kyc_verify.sql
+    tier: Tier-2
+    join_key: order_id
+    granularity: one_to_one
+    description: "KYC submission, BVN/bank cross-verification, modify sequence & emergent contact"
+  co_debt:
+    sql_path: data/pit_sql/ng_a/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Cross-tenant natural-person co-debt history strictly before anchor_time"
+  device_history:
+    sql_path: data/pit_sql/ng_a/domain_device_history.sql
+    tier: Tier-2
+    join_key: order_id
+    granularity: one_to_many
+    description: "Device change & app_instance_id reinstall logs strictly before anchor_time"
+  mono:
+    sql_path: data/pit_sql/ng_a/domain_mono.sql
+    tier: Tier-2-Sparse
+    join_key: order_id
+    granularity: one_to_many
+    description: "NG user-authorized Mono Open Banking account & cashflow transactions (strictly NG)"
   slices:
     sql_path: data/pit_sql/ng_a/domain_slices.sql
     tier: Analysis-Only
@@ -243,6 +308,11 @@ code_sources:
     - ../XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/firstcentralcredit/RcpCreditReportEntity.java
     - ../XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/firstcentralcredit/RcpCreditAccountSummaryEntity.java
     - ../XYCLoan/pigx-visual/loan/risk/risk-api/src/main/java/com/loan/risk/entity/firstcentralcredit/RcpGuarantorCountEntity.java
+    - ../XYCLoan/pigx-visual/loan/boss-growth/boss-growth-api/src/main/java/com/loan/boss/growth/entity/user/UserInstallAttributionEntity.java
+    - ../XYCLoan/pigx-visual/loan/loan-app/loan-app-api/src/main/java/com/loan/client/entity/user/UserDeviceUpdateLogEntity.java
+    - ../XYCLoan/pigx-visual/loan/loan-app/loan-app-api/src/main/java/com/loan/client/entity/user/UserAppInstanceIdUpdateLogEntity.java
+    - ../XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/mono/UserMonoAccountEntity.java
+    - ../XYCLoan/pigx-visual/loan/common/src/main/java/com/loan/common/entity/user/UserBankStatementTransactionEntity.java
   android_collectors:
     device_info_kt: ../app-android/device_info/src/main/java/com/quickloan/deviceinfo/DeviceInfo.kt
     gesture_recorder_kt: ../app-android/device_info/src/main/java/com/quickloan/deviceinfo/GestureRecorder.kt
@@ -282,3 +352,9 @@ stop_conditions:
   patience: 5
   same_error_limit: 3
   max_candidates_per_round: 3
+
+sparse_conditional_gates:
+  mono:
+    hit_indicator_col: mono_has_authorized
+    min_hit_support: 50
+    min_conditional_delta_ks: 0.005

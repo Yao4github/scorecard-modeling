@@ -54,27 +54,82 @@ def _canonical_col(col: exp.Column, alias_map: dict[str, str]) -> str:
     return col_name
 
 
+NG_ONLY_TABLES: set[str] = {
+    "user_mono_account",
+    "user_bank_statement_transaction",
+    "radar_bvn_info_v2",
+    "user_bvn_bank_check",
+    "user_bvn_modify_info",
+    "rcp_crc_risk_control_features",
+    "rcp_crc_report",
+    "rcp_crc_address_history",
+    "rcp_crc_classification_ins_type",
+    "rcp_crc_classification_prod_type",
+    "rcp_crc_closed_accounts",
+    "rcp_crc_contact_history",
+    "rcp_crc_credit_facility_history24",
+    "rcp_crc_inquiry_history_details",
+    "rcp_crc_inquiry_product",
+    "rcp_crc_summary_of_performance",
+    "rcp_fcr_credit_report",
+    "rcp_fcr_credit_account_summary",
+    "rcp_fcr_guarantor_count",
+    "rcp_fcr_guarantor_details",
+    "rcp_fcr_address_history",
+    "rcp_fcr_telephone_history",
+    "rcp_fcr_employment_history",
+}
+
+UG_ONLY_TABLES: set[str] = {
+    "radar_dt_phill_customer",
+    "radar_dt_phill_customer_202411",
+    "user_wallet_account",
+    "user_wallet_acgetmsisdnkycinfo",
+    "risk_all_result_kyc",
+    "user_features",
+}
+
+UG_FORBIDDEN_BVN_COLUMNS: set[str] = {
+    "order_apply.bvn_no",
+    "user_info.bvn_no",
+    "user_info.input_bvn",
+    "user_info.bvn_phone",
+}
+
+
+def _extract_canonical_cols(expr: exp.Expression | None, alias_map: dict[str, str]) -> list[str]:
+    if expr is None:
+        return []
+    return [_canonical_col(c, alias_map) for c in expr.find_all(exp.Column)]
+
+
 def _has_pit_time_predicate(
     node: exp.Expression,
     detail_table: str,
     anchor_col: str,
     alias_map: dict[str, str],
 ) -> bool:
-    """Check whether `node` contains `<detail_table>.<col> < / <= <anchor_col>`."""
+    """Check whether `node` contains `<detail_table>.<col> < / <= <anchor_col>` (including DATE/FROM_UNIXTIME wrappers)."""
+    detail_prefix = f"{detail_table}."
     for cmp_expr in node.find_all((exp.LT, exp.LTE, exp.GT, exp.GTE)):
-        left = cmp_expr.left
-        right = cmp_expr.right
-        if not (isinstance(left, exp.Column) and isinstance(right, exp.Column)):
+        left_cols = _extract_canonical_cols(cmp_expr.left, alias_map)
+        right_cols = _extract_canonical_cols(cmp_expr.right, alias_map)
+        if not left_cols or not right_cols:
             continue
-        left_canon = _canonical_col(left, alias_map)
-        right_canon = _canonical_col(right, alias_map)
-        # Detail < Anchor or Anchor > Detail
+        # Detail < / <= Anchor (with optional wrapper functions like DATE(oa.create_time))
         if isinstance(cmp_expr, (exp.LT, exp.LTE)):
-            if left_canon.startswith(f"{detail_table}.") and right_canon == anchor_col:
+            if any(c.startswith(detail_prefix) for c in left_cols) and anchor_col in right_cols:
                 return True
+        # Anchor > / >= Detail
         if isinstance(cmp_expr, (exp.GT, exp.GTE)):
-            if right_canon.startswith(f"{detail_table}.") and left_canon == anchor_col:
+            if any(c.startswith(detail_prefix) for c in right_cols) and anchor_col in left_cols:
                 return True
+
+    for btw in node.find_all(exp.Between):
+        this_cols = _extract_canonical_cols(btw.this, alias_map)
+        high_cols = _extract_canonical_cols(btw.args.get("high"), alias_map)
+        if any(c.startswith(detail_prefix) for c in this_cols) and anchor_col in high_cols:
+            return True
     return False
 
 
@@ -96,9 +151,31 @@ def lint_pit_sql(
     if extra_allowed_tables:
         allowed_tables |= extra_allowed_tables
 
-    # 1. Table whitelist and cross-country blacklist
+    # 1. Table whitelist, cross-country isolation, and anchor-future blacklist
+    cross_country_blacklist = UG_ONLY_TABLES if profile.country == "NG" else NG_ONLY_TABLES
+    anchor_forbidden_tables = profile.anchor_forbidden_tables
     for tname in tables_found:
-        if tname in profile.forbidden_tables:
+        if tname in anchor_forbidden_tables:
+            violations.append(
+                {
+                    "rule": "ANCHOR_FUTURE_VIOLATION",
+                    "detail": (
+                        f"Table `{tname}` is forbidden under anchor `{profile.anchor_type}` "
+                        f"for {profile.card_id} (only available at later anchor stages)."
+                    ),
+                }
+            )
+        elif tname in cross_country_blacklist:
+            violations.append(
+                {
+                    "rule": "COUNTRY_ISOLATION_VIOLATION",
+                    "detail": (
+                        f"Cross-country table `{tname}` is strictly forbidden for country "
+                        f"`{profile.country}` ({profile.card_id})."
+                    ),
+                }
+            )
+        elif tname in profile.forbidden_tables:
             violations.append(
                 {
                     "rule": "FORBIDDEN_TABLE",
@@ -148,12 +225,31 @@ def lint_pit_sql(
                         }
                     )
 
-    # Also check WHERE / JOIN / GROUP BY / ORDER BY for strictly forbidden columns
-    # (except maturity filter on due_date_col in WHERE)
+    # Also check WHERE / JOIN / GROUP BY / ORDER BY for strictly forbidden columns,
+    # anchor-future columns, and cross-country columns
     strictly_never_in_query = set(profile.forbidden_feature_columns) - allowed_post_cols_in_label
+    anchor_forbidden_cols = set(profile.pit_rules.get("anchor_forbidden_columns", []))
+    country_forbidden_cols = UG_FORBIDDEN_BVN_COLUMNS if profile.country == "UG" else set()
     for col in parsed.find_all(exp.Column):
         canon = _canonical_col(col, alias_map)
         columns_checked.add(canon)
+        if canon in anchor_forbidden_cols:
+            violations.append(
+                {
+                    "rule": "ANCHOR_FUTURE_VIOLATION",
+                    "detail": (
+                        f"Column `{canon}` is captured after `{profile.anchor_type}` anchor "
+                        f"and cannot enter {profile.card_id}."
+                    ),
+                }
+            )
+        if canon in country_forbidden_cols:
+            violations.append(
+                {
+                    "rule": "COUNTRY_ISOLATION_VIOLATION",
+                    "detail": f"Nigeria BVN column `{canon}` is forbidden in UG profile `{profile.card_id}`.",
+                }
+            )
         if canon in strictly_never_in_query:
             violations.append(
                 {

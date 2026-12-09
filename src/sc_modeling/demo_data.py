@@ -460,3 +460,359 @@ def generate_ng_a_multidomain_demo(
     }
     (output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return output_dir
+
+
+def generate_ng_full_lifecycle_demo(
+    output_dir: Path,
+    n_rows: int = 1500,
+    seed: int = 2026,
+) -> Path:
+    """Generate synthetic NG Full-Lifecycle multi-domain Parquets (CRC/Device/FCR/Loc + Attribution/KYC/Co-Debt/DevHist/Sparse-Mono)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    generate_ng_a_multidomain_demo(output_dir, n_rows=n_rows, seed=seed)
+
+    rng = np.random.default_rng(seed + 100)
+    spine = pd.read_parquet(output_dir / "spine.parquet")
+    slices_df = pd.read_parquet(output_dir / "domain_slices.parquet")
+    n = len(spine)
+    order_ids = spine["order_id"].to_numpy()
+    anchor_ts = pd.to_datetime(spine["anchor_time"])
+    anchor_sec = anchor_ts.astype("int64").to_numpy() // 1_000_000_000
+
+    # Latent signals for new lifecycle domains
+    attr_risk = rng.normal(0.0, 1.0, size=n)
+    kyc_risk = rng.normal(0.0, 1.0, size=n)
+    codebt_risk = rng.normal(0.0, 1.0, size=n)
+    dhist_risk = rng.normal(0.0, 1.0, size=n)
+    mono_risk = rng.normal(0.0, 1.0, size=n)
+
+    # 1. domain_attribution.parquet
+    is_rush_click = (attr_risk > 1.1).astype(int)
+    click_to_inst = np.where(is_rush_click == 1, rng.integers(2, 12, size=n), rng.integers(25, 180, size=n))
+    inst_to_apply = np.where(attr_risk > 0.8, rng.integers(60, 400, size=n), rng.integers(900, 86400, size=n))
+    install_ts = anchor_sec - inst_to_apply
+    click_ts = install_ts - click_to_inst
+    attr_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "gad_source": np.where(attr_risk > 0.7, 3, rng.choice([5, 1, 3], size=n, p=[0.6, 0.25, 0.15])),
+            "utm_source": np.where(attr_risk > 0.9, "affiliate_cpm", "google_uac"),
+            "click_timestamp": click_ts,
+            "install_timestamp": install_ts,
+            "install_to_apply_sec": inst_to_apply,
+            "decision_seconds": np.where(is_rush_click == 1, 2, rng.integers(8, 60, size=n)),
+            "quality_score": np.clip(np.round(145.0 - 38.0 * attr_risk + rng.normal(0, 12, size=n)), 10, 200),
+            "is_fraud_suspected": (attr_risk > 1.35).astype(int),
+            "has_gclid": np.where(attr_risk > 0.5, 0, 1),
+            "has_appsflyer_id": np.where(attr_risk > 0.8, 0, 1),
+        }
+    )
+    attr_df.to_parquet(output_dir / "domain_attribution.parquet", index=False)
+
+    # 2. domain_kyc_verify.parquet
+    name_mismatch = kyc_risk > 1.0
+    dob_mismatch = kyc_risk > 1.25
+    phone_mismatch = kyc_risk > 0.85
+    first_names = np.array(["Chinedu", "Amina", "Tunde", "Ngozi", "Babatunde"])
+    last_names = np.array(["Okafor", "Bello", "Adeyemi", "Nwosu", "Balogun"])
+    picked_first = rng.choice(first_names, size=n)
+    picked_last = rng.choice(last_names, size=n)
+    base_bday = pd.Series(pd.to_datetime("1992-05-14") + pd.to_timedelta(rng.integers(0, 4000, size=n), unit="D"))
+    bvn_dob = np.where(dob_mismatch, (base_bday + pd.Timedelta(days=365)).dt.strftime("%Y-%m-%d"), base_bday.dt.strftime("%Y-%m-%d"))
+    kyc_phones = [f"0803{1000000 + int(i % 8999999)}" for i in range(n)]
+    bvn_phones = [f"0812{1000000 + int((i + 77) % 8999999)}" if phone_mismatch[i] else kyc_phones[i] for i in range(n)]
+    kyc_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "kyc_first_name": picked_first,
+            "kyc_sur_name": picked_last,
+            "bvn_first_name": np.where(name_mismatch, "Emeka", picked_first),
+            "bvn_last_name": np.where(name_mismatch, "Ibrahim", picked_last),
+            "kyc_birthday": base_bday.dt.strftime("%Y-%m-%d"),
+            "bvn_dob": bvn_dob,
+            "kyc_bvn_phone": kyc_phones,
+            "bvn_radar_phone": bvn_phones,
+            "bvn_bank_check_status": np.where(kyc_risk > 0.9, 0, 1),
+            "bvn_modify_seq": np.where(kyc_risk > 1.0, 2, 0),
+            "emergent_contact_cnt": np.where(kyc_risk > 0.6, 1, 2),
+            "emergent_distinct_phone_cnt": np.where(kyc_risk > 0.9, 1, 2),
+            "selfie_status": 1,
+            "pic_status": 1,
+        }
+    )
+    kyc_df.to_parquet(output_dir / "domain_kyc_verify.parquet", index=False)
+
+    # 3. domain_co_debt.parquet (1-to-N strictly before anchor_time across tenants 2, 4, 7)
+    cd_rows: list[dict[str, object]] = []
+    other_tenants = [2, 4, 7]
+    for i in range(n):
+        n_hist = int(np.clip(np.round(max(0.0, codebt_risk[i] * 1.8 + 0.9)), 0, 5))
+        for j in range(n_hist):
+            days_ago = float(rng.uniform(0.5, 45.0)) if codebt_risk[i] > 0.4 else float(rng.uniform(25.0, 120.0))
+            h_ts = anchor_ts.iloc[i] - pd.Timedelta(days=days_ago)
+            cd_rows.append(
+                {
+                    "order_id": int(order_ids[i]),
+                    "tenant_id": 9,
+                    "bvn_number": str(spine["bvn_number"].iloc[i]),
+                    "anchor_time": anchor_ts.iloc[i],
+                    "hist_order_id": int(order_ids[i] * 10 + j),
+                    "hist_tenant_id": int(other_tenants[j % len(other_tenants)]),
+                    "hist_loan_amount": float(np.round(rng.uniform(15000, 120000), 2)),
+                    "hist_create_time": h_ts,
+                    "hist_loan_time": h_ts + pd.Timedelta(minutes=12),
+                    "hist_first_must_refund_time": h_ts + pd.Timedelta(days=14),
+                }
+            )
+    pd.DataFrame(cd_rows).to_parquet(output_dir / "domain_co_debt.parquet", index=False)
+
+    # 4. domain_device_history.parquet
+    swaps = np.clip(np.round(np.maximum(0.0, dhist_risk * 1.4 + 0.5)), 0, 6).astype(int)
+    dh_rows: list[dict[str, object]] = []
+    for i in range(n):
+        reinstall_cnt = int(swaps[i] + rng.integers(0, 2))
+        ne_risk = int(np.clip(np.round(dhist_risk[i] + 1.5), 0, 4))
+        ev_ts = anchor_ts.iloc[i] - pd.Timedelta(hours=float(rng.uniform(1.0, 240.0)))
+        dh_rows.append(
+            {
+                "order_id": int(order_ids[i]),
+                "anchor_time": anchor_ts.iloc[i],
+                "swap_event_time": ev_ts if swaps[i] > 0 else pd.NaT,
+                "new_device_id": f"dev_{i}_{int(swaps[i])}" if swaps[i] > 0 else None,
+                "device_swap_cnt": int(swaps[i]),
+                "app_reinstall_cnt": reinstall_cnt,
+                "distinct_swap_device_cnt": max(1, int(swaps[i])),
+                "netease_risk_level": ne_risk,
+                "netease_boot_count": int(rng.integers(1, 25)),
+                "netease_check_adb": 1 if dhist_risk[i] > 1.2 else 0,
+                "netease_is_fake_cam": 1 if dhist_risk[i] > 1.6 else 0,
+            }
+        )
+    pd.DataFrame(dh_rows).to_parquet(output_dir / "domain_device_history.parquet", index=False)
+
+    # 5. domain_mono.parquet (sparse ~32% user authorization rate, strong signal on authorized subset)
+    mono_auth_flag = rng.random(n) < 0.32
+    mono_rows: list[dict[str, object]] = []
+    for i in range(n):
+        if not mono_auth_flag[i]:
+            continue
+        auth_ts = anchor_ts.iloc[i] - pd.Timedelta(hours=float(rng.uniform(0.5, 18.0)))
+        bal = float(max(200.0, np.exp(9.5 - 1.3 * mono_risk[i])))
+        n_tx = int(rng.integers(6, 14))
+        for t in range(n_tx):
+            tx_ts = auth_ts - pd.Timedelta(days=float(rng.uniform(0.5, 25.0)))
+            is_credit = bool(rng.random() < (0.25 if mono_risk[i] > 0.5 else 0.55))
+            narr = "SALARY PAYROLL" if (is_credit and mono_risk[i] < -0.2 and t == 0) else (
+                "SPORTYBET TRANSFER" if (not is_credit and mono_risk[i] > 0.3 and t < 3) else "POS TRANSFER"
+            )
+            amt = float(rng.uniform(15000, 95000)) if (is_credit and mono_risk[i] < 0) else float(rng.uniform(3000, 35000))
+            mono_rows.append(
+                {
+                    "order_id": int(order_ids[i]),
+                    "anchor_time": anchor_ts.iloc[i],
+                    "mono_account_id": f"mono_{order_ids[i]}",
+                    "institution_name": "GTBank",
+                    "mono_balance_amount": bal,
+                    "mono_auth_time": auth_ts,
+                    "tx_type": "credit" if is_credit else "debit",
+                    "tx_amount": amt,
+                    "tx_balance": max(50.0, bal - t * 800.0),
+                    "narration": narr,
+                    "tx_time": tx_ts,
+                    "tx_create_time": tx_ts,
+                }
+            )
+    pd.DataFrame(mono_rows).to_parquet(output_dir / "domain_mono.parquet", index=False)
+
+    # Inject true pre-anchor lifecycle signal into spine label_bad (including strong Mono conditional signal)
+    base_y = spine["label_bad"].to_numpy(dtype=np.float64)
+    mono_contrib = np.where(mono_auth_flag, 1.35 * mono_risk, 0.0)
+    full_logit = (
+        -1.15
+        + 0.85 * (base_y - 0.30)
+        + 0.45 * attr_risk
+        + 0.55 * kyc_risk
+        + 0.60 * codebt_risk
+        + 0.40 * dhist_risk
+        + mono_contrib
+    )
+    full_prob = 1.0 / (1.0 + np.exp(-full_logit))
+    new_y = rng.binomial(1, full_prob).astype(np.int64)
+    spine["label_bad"] = new_y
+    spine.to_parquet(output_dir / "spine.parquet", index=False)
+
+    slices_df["post_loan_rating"] = np.where(
+        new_y == 1,
+        np.where((codebt_risk > 0.6) | (kyc_risk > 0.8), "SEVERE_BAD", "MILD_BAD"),
+        np.where(rng.random(n) < 0.75, "GOOD", "COOPERATIVE"),
+    )
+    slices_df.to_parquet(output_dir / "domain_slices.parquet", index=False)
+    return output_dir
+
+
+def generate_ug_full_lifecycle_demo(
+    output_dir: Path,
+    n_rows: int = 1200,
+    seed: int = 2027,
+) -> Path:
+    """Generate synthetic UG Full-Lifecycle multi-domain Parquets (strictly UG tenants, NIN, & MoMo Wallet panel)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+
+    start_ts = pd.Timestamp("2026-02-01 08:00:00")
+    offsets_sec = np.sort(rng.integers(0, 260 * 86400, size=n_rows))
+    anchor_ts = pd.to_datetime([start_ts + pd.Timedelta(seconds=int(s)) for s in offsets_sec])
+
+    order_ids = np.arange(500001, 500001 + n_rows, dtype=np.int64)
+    tenants = rng.choice([85, 89, 90, 91, 92], size=n_rows)
+    nins = [f"CM{9000000000 + i}UG" for i in range(n_rows)]
+
+    wallet_risk = rng.normal(0.0, 1.0, size=n_rows)
+    kyc_risk = rng.normal(0.0, 1.0, size=n_rows)
+    codebt_risk = rng.normal(0.0, 1.0, size=n_rows)
+    attr_risk = rng.normal(0.0, 1.0, size=n_rows)
+    dhist_risk = rng.normal(0.0, 1.0, size=n_rows)
+
+    logit = (
+        -1.10
+        + 0.75 * wallet_risk
+        + 0.55 * kyc_risk
+        + 0.60 * codebt_risk
+        + 0.40 * attr_risk
+        + 0.35 * dhist_risk
+    )
+    label_bad = rng.binomial(1, 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
+
+    spine = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "tenant_id": tenants,
+            "user_id": np.arange(700001, 700001 + n_rows, dtype=np.int64),
+            "nin_number": nins,
+            "anchor_time": anchor_ts,
+            "due_date": anchor_ts + pd.Timedelta(days=14),
+            "label_bad": label_bad,
+        }
+    )
+    spine.to_parquet(output_dir / "spine.parquet", index=False)
+
+    # 1. UG Mobile Wallet Panel (radar_dt_phill_customer)
+    dep_3m = np.maximum(5000.0, np.exp(12.2 - 0.9 * wallet_risk + rng.normal(0, 0.3, size=n_rows)))
+    dep_1m = np.maximum(1000.0, (dep_3m / 3.0) * np.clip(1.0 - 0.35 * wallet_risk, 0.1, 2.5))
+    dep_6m = dep_3m * rng.uniform(1.7, 2.4, size=n_rows)
+    wdr_3m = dep_3m * np.clip(0.85 + 0.20 * wallet_risk, 0.2, 1.4)
+    p2p_recv_3m = dep_3m * 0.40
+    p2p_send_3m = p2p_recv_3m * np.clip(0.75 + 0.30 * wallet_risk, 0.1, 2.0)
+    bill_3m = wdr_3m * np.clip(0.25 - 0.08 * wallet_risk, 0.02, 0.6)
+    active_3m = np.clip(np.round(70.0 - 15.0 * wallet_risk), 3, 90)
+    active_1m = np.clip(np.round(active_3m / 3.0 - 3.0 * wallet_risk), 1, 30)
+    blocked_3m = np.clip(np.round(np.maximum(0.0, 1.2 + 2.1 * wallet_risk)), 0, 15)
+
+    wallet_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "wallet_date_key": (anchor_ts - pd.Timedelta(days=2)).normalize(),
+            "mom_deposit_amt_1m": np.round(dep_1m, 2),
+            "mom_deposit_amt_3m": np.round(dep_3m, 2),
+            "mom_deposit_amt_6m": np.round(dep_6m, 2),
+            "mom_withdrawal_amt_3m": np.round(wdr_3m, 2),
+            "mom_p2p_send_amt_3m": np.round(p2p_send_3m, 2),
+            "mom_p2p_received_amt_3m": np.round(p2p_recv_3m, 2),
+            "mom_bill_payment_amt_3m": np.round(bill_3m, 2),
+            "gsm_nta_amt_3m": np.round(np.maximum(100.0, 25000.0 - 6000.0 * wallet_risk), 2),
+            "gsm_active_days_qty_1m": active_1m,
+            "gsm_active_days_qty_3m": active_3m,
+            "gsm_times_blocked_po_qty_3m": blocked_3m,
+        }
+    )
+    wallet_df.to_parquet(output_dir / "domain_ug_wallet.parquet", index=False)
+
+    # 2. Attribution
+    anchor_sec = anchor_ts.astype("int64").to_numpy() // 1_000_000_000
+    c2i = np.where(attr_risk > 1.0, rng.integers(2, 12, size=n_rows), rng.integers(20, 150, size=n_rows))
+    i2a = rng.integers(300, 36000, size=n_rows)
+    inst_s = anchor_sec - i2a
+    attr_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "gad_source": rng.choice([5, 1, 3], size=n_rows, p=[0.65, 0.20, 0.15]),
+            "click_timestamp": inst_s - c2i,
+            "install_timestamp": inst_s,
+            "install_to_apply_sec": i2a,
+            "decision_seconds": np.where(attr_risk > 1.0, 2, rng.integers(10, 45, size=n_rows)),
+            "quality_score": np.clip(np.round(140.0 - 35.0 * attr_risk), 10, 200),
+            "is_fraud_suspected": (attr_risk > 1.3).astype(int),
+            "has_gclid": np.where(attr_risk > 0.6, 0, 1),
+        }
+    )
+    attr_df.to_parquet(output_dir / "domain_attribution.parquet", index=False)
+
+    # 3. KYC NIN & MoMo Verify
+    ug_first = rng.choice(["Moses", "Grace", "Samuel", "Sarah", "ivan"], size=n_rows)
+    ug_last = rng.choice(["Okello", "Namukasa", "Kato", "Nantongo", "Mugisha"], size=n_rows)
+    bday = pd.Series(pd.to_datetime("1994-03-10") + pd.to_timedelta(rng.integers(0, 3600, size=n_rows), unit="D"))
+    phones = [f"077{1000000 + int(i % 8999999)}" for i in range(n_rows)]
+    kyc_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "kyc_first_name": ug_first,
+            "kyc_sur_name": ug_last,
+            "nin_given_name": np.where(kyc_risk > 0.9, "Joseph", ug_first),
+            "nin_surname": np.where(kyc_risk > 0.9, "Ssemakula", ug_last),
+            "momo_first_name": np.where(kyc_risk > 1.1, "Betty", ug_first),
+            "momo_last_name": ug_last,
+            "kyc_birthday": bday.dt.strftime("%Y-%m-%d"),
+            "nin_dob": np.where(kyc_risk > 1.2, (bday + pd.Timedelta(days=180)).dt.strftime("%Y-%m-%d"), bday.dt.strftime("%Y-%m-%d")),
+            "kyc_phone": phones,
+            "nin_phone": [f"070{1000000 + int((i + 55) % 8999999)}" if kyc_risk[i] > 1.0 else phones[i] for i in range(n_rows)],
+            "nin_review_status": np.where(kyc_risk > 1.2, 2, 1),
+            "momo_blacklist_status": np.where(kyc_risk > 1.6, 1, 0),
+        }
+    )
+    kyc_df.to_parquet(output_dir / "domain_kyc_verify.parquet", index=False)
+
+    # 4. UG Co-debt
+    cd_rows: list[dict[str, object]] = []
+    for i in range(n_rows):
+        n_hist = int(np.clip(np.round(max(0.0, codebt_risk[i] * 1.5 + 0.6)), 0, 4))
+        for j in range(n_hist):
+            h_ts = anchor_ts[i] - pd.Timedelta(days=float(rng.uniform(1.0, 60.0)))
+            alt_tenant = 89 if int(tenants[i]) != 89 else 90
+            cd_rows.append(
+                {
+                    "order_id": int(order_ids[i]),
+                    "tenant_id": int(tenants[i]),
+                    "nin_number": nins[i],
+                    "anchor_time": anchor_ts[i],
+                    "hist_order_id": int(order_ids[i] * 10 + j),
+                    "hist_tenant_id": alt_tenant,
+                    "hist_loan_amount": float(np.round(rng.uniform(50000, 400000), 2)),
+                    "hist_create_time": h_ts,
+                    "hist_loan_time": h_ts + pd.Timedelta(minutes=15),
+                    "hist_first_must_refund_time": h_ts + pd.Timedelta(days=14),
+                }
+            )
+    pd.DataFrame(cd_rows).to_parquet(output_dir / "domain_co_debt.parquet", index=False)
+
+    # 5. UG Device History
+    dh_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "swap_event_time": np.where(dhist_risk > 0.3, anchor_ts - pd.Timedelta(days=5), pd.NaT),
+            "new_device_id": [f"ug_dev_{i}" if dhist_risk[i] > 0.3 else None for i in range(n_rows)],
+            "device_swap_cnt": np.clip(np.round(np.maximum(0.0, dhist_risk * 1.2 + 0.4)), 0, 5),
+            "app_reinstall_cnt": np.clip(np.round(np.maximum(0.0, dhist_risk * 1.4 + 0.5)), 0, 6),
+            "netease_risk_level": np.clip(np.round(dhist_risk + 1.5), 0, 4),
+            "netease_boot_count": rng.integers(1, 20, size=n_rows),
+            "netease_check_adb": (dhist_risk > 1.3).astype(int),
+        }
+    )
+    dh_df.to_parquet(output_dir / "domain_device_history.parquet", index=False)
+    return output_dir
+

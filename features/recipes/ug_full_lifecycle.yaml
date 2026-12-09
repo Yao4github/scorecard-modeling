@@ -1,0 +1,94 @@
+recipe_id: ug_full_lifecycle
+country: UG
+description: "Uganda Full-Lifecycle Feature Recipe across Attribution, NIN/MoMo Cross-Verify, Co-Debt, Device History, and Radar Mobile Wallet"
+
+steps:
+  - name: ug_attribution_funnel
+    domain: attribution
+    primitive: funnel_transition
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: ug_attr
+      unit_map:
+        click_timestamp: unix_sec
+        install_timestamp: unix_sec
+        anchor_time: datetime
+      transitions:
+        - from_col: click_timestamp
+          to_col: install_timestamp
+          out_col: ug_attr_click_to_install_sec
+          rush_lt_sec: 15
+      passthrough_numeric_cols:
+        - install_to_apply_sec
+        - decision_seconds
+        - quality_score
+        - is_fraud_suspected
+        - has_gclid
+        - gad_source
+
+  - name: ug_kyc_nin_momo_verify
+    domain: kyc_verify
+    primitive: cross_verify
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: kyc_ug
+      checks:
+        - left_cols: [kyc_first_name, kyc_sur_name]
+          right_cols: [nin_given_name, nin_surname]
+          mode: name_token_jaccard
+          out_col: kyc_ug_nin_name_jaccard
+        - left_cols: [kyc_first_name, kyc_sur_name]
+          right_cols: [momo_first_name, momo_last_name]
+          mode: name_token_jaccard
+          out_col: kyc_ug_momo_name_jaccard
+        - left_cols: [kyc_birthday]
+          right_cols: [nin_dob]
+          mode: exact_date
+          out_col: kyc_ug_nin_dob_match
+        - left_cols: [kyc_phone]
+          right_cols: [nin_phone]
+          mode: phone_last9
+          out_col: kyc_ug_nin_phone_match
+      passthrough_numeric_cols:
+        - nin_review_status
+        - momo_blacklist_status
+
+  - name: ug_cross_tenant_nin_co_debt
+    domain: co_debt
+    primitive: co_debt_graph
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: ug_cd
+      hist_time_col: hist_create_time
+      hist_tenant_col: hist_tenant_id
+      hist_amt_col: hist_loan_amount
+      hist_due_col: hist_first_must_refund_time
+
+  - name: ug_device_history_events
+    domain: device_history
+    primitive: event_window
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: ug_dhist_swap
+      time_col: swap_event_time
+      group_col: new_device_id
+      windows_days: [7, 30, 90]
+
+  - name: ug_device_history_scalars
+    domain: device_history
+    primitive: funnel_transition
+    allowed_anchors: [credit_granting, order_approval]
+    params:
+      prefix: ug_dhist
+      passthrough_numeric_cols:
+        - device_swap_cnt
+        - app_reinstall_cnt
+        - netease_risk_level
+        - netease_boot_count
+        - netease_check_adb
+
+  - name: ug_mobile_wallet_panel
+    domain: ug_wallet
+    primitive: ug_wallet_panel
+    allowed_anchors: [credit_granting, order_approval]
+    params: {}

@@ -71,6 +71,31 @@ class CardProfile:
         return set(self.raw.get("slice_only_forbidden_in_features", []))
 
     @property
+    def country(self) -> str:
+        return str(self.raw.get("country", "NG")).upper()
+
+    @property
+    def anchor_type(self) -> str:
+        return str(self.raw.get("anchor_type", "credit_granting"))
+
+    @property
+    def natural_person_col(self) -> str:
+        return str(
+            self.raw.get(
+                "natural_person_col",
+                self.raw.get("schema_contract", {}).get("entity_id_col", "order_apply.bvn_no"),
+            )
+        )
+
+    @property
+    def anchor_forbidden_tables(self) -> set[str]:
+        return set(self.raw.get("anchor_forbidden_tables", []))
+
+    @property
+    def sparse_conditional_gates(self) -> dict[str, Any]:
+        return dict(self.raw.get("sparse_conditional_gates", {}))
+
+    @property
     def predictor_path(self) -> Path:
         return (self.project_root / "../scorecard-ng/app/algorithm/risk_score_predictor.py").resolve()
 
