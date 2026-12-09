@@ -15,6 +15,7 @@
 4. **统一目标极性（严禁符号反转）**：
    - 所有在本工作台新建的模型统一锁定 **`target_polarity: "bad_is_1"`**（`y = 1` 表示违约坏客 `DPD >= 7`）；
    - 现役冠军 `a_ng_modelv2` 为历史 `good_is_1`（`y = 1` 表示正常好客），评估对比时由 Oracle 自动取 `p_bad = 1.0 - p_good`，严禁与新模型极性混算。
+   - 调用 `a_ng_modelv2`（`../scorecard-ng/app/algorithm/a_ng_modelv2/model_meta.json`）推理前，必须按其特征契约完成 `crc_*` 前缀及 `feat_*`/`exp_*` 衍生特征对齐并断言非空特征数 `> 0`，严禁直接传入 `rcp_crc_risk_control_features` 裸列名（否则全 `NaN` 将静默输出常数 `p_bad = 0.78478` / PDO `506.7`）。
 5. **两级特征开发分层**：
    - **Tier-1（优先自动循环）**：仅依赖现役 `rcp_crc_risk_control_features` / `rcp_crc_report` / `user_info` 已落库列，可在 Python `etl.py` 内存实时计算的特征（零后端改动直发）；
    - **Tier-2（审批队列）**：需改动 `XYCLoan` Java ETL 或新增库表字段的底层特征，仅登记需求不阻塞 Tier-1 循环。
