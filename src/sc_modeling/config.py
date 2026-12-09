@@ -96,6 +96,25 @@ class CardProfile:
         return dict(self.raw.get("sparse_conditional_gates", {}))
 
     @property
+    def is_new(self) -> int:
+        return int(self.raw.get("is_new", 1))
+
+    @property
+    def tenant_ids(self) -> list[int]:
+        return [int(t) for t in self.raw.get("tenant_ids", [])]
+
+    @property
+    def routing_scene(self) -> str:
+        return str(self.raw.get("routing_scene", "ng_first_loan_a"))
+
+    @property
+    def default_recipe_path(self) -> Path | None:
+        rel = self.raw.get("candidate", {}).get("recipe_path")
+        if not rel:
+            return None
+        return (self.project_root / str(rel)).resolve()
+
+    @property
     def predictor_path(self) -> Path:
         return (self.project_root / "../scorecard-ng/app/algorithm/risk_score_predictor.py").resolve()
 

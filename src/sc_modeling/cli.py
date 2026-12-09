@@ -13,14 +13,19 @@ import pandas as pd
 from features.ng_a_transforms import NG_A_BASELINE_20_FEATURES, apply_ng_a_features
 from sc_modeling.catalog.schema_sync import sync_enriched_catalog
 from sc_modeling.config import CardProfile, load_profile
-from sc_modeling.critic.oot_release import release_on_locked_oot
+from sc_modeling.critic.oot_release import (
+    release_multidomain_on_locked_oot,
+    release_on_locked_oot,
+)
 from sc_modeling.critic.plot_diagnostics import generate_diagnostics
 from sc_modeling.data.extractor import extract_domains_from_db
 from sc_modeling.demo_data import (
     generate_ng_a_demo_dataset,
     generate_ng_a_multidomain_demo,
     generate_ng_full_lifecycle_demo,
+    generate_ng_order_b_demo,
     generate_ug_full_lifecycle_demo,
+    generate_ug_order_b_demo,
 )
 from sc_modeling.eda.profiler import run_multidomain_eda
 from sc_modeling.gates.feature_quality import evaluate_feature_quality
@@ -133,9 +138,12 @@ def main(argv: list[str] | None = None) -> int:
     p_par.add_argument("--golden-path", default=None)
     p_par.add_argument("--meta-path", default=None)
 
-    p_rel = sub.add_parser("release-oot", help="Stage 5: Locked OOT one-shot evaluation and bundle export")
+    p_rel = sub.add_parser("release-oot", help="Stage 5: Locked OOT one-shot evaluation and production bundle export")
     p_rel.add_argument("--profile", required=True)
     p_rel.add_argument("--dataset", default=None)
+    p_rel.add_argument("--dataset-dir", default=None)
+    p_rel.add_argument("--recipe", default=None)
+    p_rel.add_argument("--canary-ratio", type=int, default=20)
     p_rel.add_argument("--meta-path", required=True)
     p_rel.add_argument("--version", required=True)
     p_rel.add_argument("--publish-dir", default=None)
@@ -146,8 +154,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "demo-data":
         if args.lifecycle:
             out_dir = Path(args.output).resolve() if args.output else profile.default_multidomain_dir
-            if profile.country == "UG":
+            if profile.country == "UG" and profile.is_new == 0:
+                saved_dir = generate_ug_order_b_demo(out_dir, n_rows=args.rows)
+            elif profile.country == "UG":
                 saved_dir = generate_ug_full_lifecycle_demo(out_dir, n_rows=args.rows)
+            elif profile.is_new == 0:
+                saved_dir = generate_ng_order_b_demo(out_dir, n_rows=args.rows)
             else:
                 saved_dir = generate_ng_full_lifecycle_demo(out_dir, n_rows=args.rows)
             _print_json(
@@ -155,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
                     "passed": True,
                     "lifecycle": True,
                     "country": profile.country,
+                    "anchor_type": profile.anchor_type,
                     "dataset_dir": str(saved_dir),
                     "rows": args.rows,
                 }
@@ -329,15 +342,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res.passed else 1
 
     if args.command == "release-oot":
-        df = _load_dataset(profile, args.dataset)
         pub = Path(args.publish_dir).resolve() if args.publish_dir else None
-        res = release_on_locked_oot(
-            df=df,
-            profile=profile,
-            meta_path=Path(args.meta_path).resolve(),
-            version=args.version,
-            publish_dir=pub,
-        )
+        if args.dataset_dir:
+            rec = Path(args.recipe).resolve() if args.recipe else None
+            res = release_multidomain_on_locked_oot(
+                dataset_dir=Path(args.dataset_dir).resolve(),
+                profile=profile,
+                meta_path=Path(args.meta_path).resolve(),
+                version=args.version,
+                recipe_path=rec,
+                canary_ratio=args.canary_ratio,
+                publish_dir=pub,
+            )
+        else:
+            df = _load_dataset(profile, args.dataset)
+            res = release_on_locked_oot(
+                df=df,
+                profile=profile,
+                meta_path=Path(args.meta_path).resolve(),
+                version=args.version,
+                publish_dir=pub,
+            )
         _print_json(res)
         return 0 if res["parity_passed"] else 1
 

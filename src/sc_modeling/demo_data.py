@@ -816,3 +816,222 @@ def generate_ug_full_lifecycle_demo(
     dh_df.to_parquet(output_dir / "domain_device_history.parquet", index=False)
     return output_dir
 
+
+def generate_ng_order_b_demo(
+    output_dir: Path,
+    n_rows: int = 1000,
+    seed: int = 2028,
+) -> Path:
+    """Generate synthetic NG Reloan Order-Approval B-Card dataset (tenants 8, 9, 200)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+
+    start_ts = pd.Timestamp("2026-03-01 08:00:00")
+    offsets_sec = np.sort(rng.integers(0, 240 * 86400, size=n_rows))
+    anchor_ts = pd.to_datetime([start_ts + pd.Timedelta(seconds=int(s)) for s in offsets_sec])
+
+    order_ids = np.arange(800001, 800001 + n_rows, dtype=np.int64)
+    tenants = rng.choice([8, 9, 200], size=n_rows, p=[0.4, 0.4, 0.2])
+    bvns = [f"227{10000000 + i}" for i in range(n_rows)]
+
+    reloan_risk = rng.normal(0.0, 1.0, size=n_rows)
+    live_risk = rng.normal(0.0, 1.0, size=n_rows)
+    codebt_risk = rng.normal(0.0, 1.0, size=n_rows)
+    mono_risk = rng.normal(0.0, 1.0, size=n_rows)
+    mono_auth_flag = rng.random(n_rows) < 0.35
+
+    logit = (
+        -1.20
+        + 0.70 * reloan_risk
+        + 0.60 * live_risk
+        + 0.55 * codebt_risk
+        + np.where(mono_auth_flag, 1.15 * mono_risk, 0.0)
+    )
+    label_bad = rng.binomial(1, 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
+
+    spine = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "tenant_id": tenants,
+            "user_id": np.arange(900001, 900001 + n_rows, dtype=np.int64),
+            "bvn_number": bvns,
+            "settled_qty": rng.integers(1, 6, size=n_rows),
+            "anchor_time": anchor_ts,
+            "due_date": anchor_ts + pd.Timedelta(days=14),
+            "label_bad": label_bad,
+        }
+    )
+    spine.to_parquet(output_dir / "spine.parquet", index=False)
+
+    # 1. reloan_history (strictly < anchor_time)
+    rel_rows: list[dict[str, object]] = []
+    for i in range(n_rows):
+        n_prev = int(np.clip(np.round(2.5 - 0.8 * reloan_risk[i]), 1, 5))
+        for j in range(n_prev):
+            h_ts = anchor_ts[i] - pd.Timedelta(days=float(rng.uniform(4.0, 80.0)))
+            rep_ts = h_ts + pd.Timedelta(days=float(rng.uniform(2.0, 13.0)))
+            if rep_ts >= anchor_ts[i]:
+                rep_ts = anchor_ts[i] - pd.Timedelta(hours=2.0)
+            amt = float(np.round(rng.uniform(20000, 150000), 2))
+            rel_rows.append(
+                {
+                    "order_id": int(order_ids[i]),
+                    "anchor_time": anchor_ts[i],
+                    "hist_order_id": int(order_ids[i] * 10 + j),
+                    "hist_loan_amount": amt,
+                    "hist_create_time": h_ts,
+                    "hist_repay_amount": float(np.round(amt * (0.6 if reloan_risk[i] > 0.8 else 1.15), 2)),
+                    "hist_repay_create_time": rep_ts,
+                }
+            )
+    pd.DataFrame(rel_rows).to_parquet(output_dir / "domain_reloan_history.parquet", index=False)
+
+    # 2. order_liveness (permitted at order_approval anchor)
+    live_dur = np.where(live_risk > 1.0, rng.uniform(1.0, 2.8, size=n_rows), rng.uniform(4.0, 16.0, size=n_rows))
+    l_end = anchor_ts - pd.to_timedelta(rng.uniform(5.0, 60.0, size=n_rows), unit="s")
+    l_start = l_end - pd.to_timedelta(live_dur, unit="s")
+    live_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "liveness_start_time": l_start,
+            "liveness_success_time": l_end,
+            "order_liveness_score": np.clip(np.round(88.0 - 15.0 * live_risk), 20, 99),
+            "face_compare_matched": np.where(live_risk > 1.1, 2, 1),
+            "face_compare_score": np.clip(np.round(0.92 - 0.14 * live_risk, 4), 0.25, 0.99),
+            "order_dev_is_rooted": (live_risk > 1.5).astype(int),
+            "order_dev_is_emulator": (live_risk > 1.8).astype(int),
+        }
+    )
+    live_df.to_parquet(output_dir / "domain_order_liveness.parquet", index=False)
+
+    # 3. co_debt & device_history
+    cd_rows: list[dict[str, object]] = []
+    dh_rows: list[dict[str, object]] = []
+    for i in range(n_rows):
+        n_cd = int(np.clip(np.round(max(0.0, codebt_risk[i] * 1.4 + 0.6)), 0, 4))
+        for j in range(n_cd):
+            h_ts = anchor_ts[i] - pd.Timedelta(days=float(rng.uniform(1.0, 40.0)))
+            alt_t = 4 if int(tenants[i]) != 4 else 2
+            cd_rows.append(
+                {
+                    "order_id": int(order_ids[i]),
+                    "tenant_id": int(tenants[i]),
+                    "bvn_number": bvns[i],
+                    "anchor_time": anchor_ts[i],
+                    "hist_order_id": int(order_ids[i] * 20 + j),
+                    "hist_tenant_id": alt_t,
+                    "hist_loan_amount": float(np.round(rng.uniform(15000, 100000), 2)),
+                    "hist_create_time": h_ts,
+                    "hist_first_must_refund_time": h_ts + pd.Timedelta(days=14),
+                }
+            )
+        dh_rows.append(
+            {
+                "order_id": int(order_ids[i]),
+                "anchor_time": anchor_ts[i],
+                "swap_event_time": anchor_ts[i] - pd.Timedelta(days=4) if reloan_risk[i] > 0.3 else pd.NaT,
+                "new_device_id": f"ngb_dev_{i}" if reloan_risk[i] > 0.3 else None,
+                "device_swap_cnt": int(max(0, round(reloan_risk[i] + 0.5))),
+                "app_reinstall_cnt": int(max(0, round(live_risk[i] + 0.4))),
+                "distinct_swap_device_cnt": 1,
+                "netease_risk_level": int(np.clip(np.round(live_risk[i] + 1.5), 0, 4)),
+                "netease_boot_count": int(rng.integers(1, 20)),
+                "netease_check_adb": int(live_risk[i] > 1.4),
+            }
+        )
+    pd.DataFrame(cd_rows).to_parquet(output_dir / "domain_co_debt.parquet", index=False)
+    pd.DataFrame(dh_rows).to_parquet(output_dir / "domain_device_history.parquet", index=False)
+
+    # 4. sparse Mono transactions
+    mono_rows: list[dict[str, object]] = []
+    for i in range(n_rows):
+        if not mono_auth_flag[i]:
+            continue
+        auth_ts = anchor_ts[i] - pd.Timedelta(hours=2.0)
+        bal = float(max(300.0, np.exp(9.6 - 1.2 * mono_risk[i])))
+        for t in range(6):
+            tx_ts = auth_ts - pd.Timedelta(days=float(rng.uniform(0.5, 22.0)))
+            is_credit = bool(rng.random() < (0.28 if mono_risk[i] > 0.4 else 0.58))
+            mono_rows.append(
+                {
+                    "order_id": int(order_ids[i]),
+                    "anchor_time": anchor_ts[i],
+                    "mono_account_id": f"mono_ngb_{order_ids[i]}",
+                    "mono_balance_amount": bal,
+                    "mono_auth_time": auth_ts,
+                    "tx_type": "credit" if is_credit else "debit",
+                    "tx_amount": float(rng.uniform(5000, 65000)),
+                    "tx_balance": max(50.0, bal - t * 600.0),
+                    "narration": "SALARY PAYROLL" if (is_credit and mono_risk[i] < 0) else "SPORTYBET",
+                    "tx_time": tx_ts,
+                    "tx_create_time": tx_ts,
+                }
+            )
+    pd.DataFrame(mono_rows).to_parquet(output_dir / "domain_mono.parquet", index=False)
+    return output_dir
+
+
+def generate_ug_order_b_demo(
+    output_dir: Path,
+    n_rows: int = 1000,
+    seed: int = 2029,
+) -> Path:
+    """Generate synthetic UG Reloan Order-Approval B-Card dataset (zero Mono/BVN)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    generate_ug_full_lifecycle_demo(output_dir, n_rows=n_rows, seed=seed)
+
+    rng = np.random.default_rng(seed + 50)
+    spine = pd.read_parquet(output_dir / "spine.parquet")
+    spine["settled_qty"] = rng.integers(1, 6, size=len(spine))
+    anchor_ts = pd.to_datetime(spine["anchor_time"])
+    order_ids = spine["order_id"].to_numpy()
+    n = len(spine)
+
+    reloan_risk = rng.normal(0.0, 1.0, size=n)
+    live_risk = rng.normal(0.0, 1.0, size=n)
+
+    rel_rows: list[dict[str, object]] = []
+    for i in range(n):
+        n_prev = int(np.clip(np.round(2.5 - 0.8 * reloan_risk[i]), 1, 5))
+        for j in range(n_prev):
+            h_ts = anchor_ts.iloc[i] - pd.Timedelta(days=float(rng.uniform(4.0, 80.0)))
+            rep_ts = min(anchor_ts.iloc[i] - pd.Timedelta(hours=2.0), h_ts + pd.Timedelta(days=7.0))
+            amt = float(np.round(rng.uniform(50000, 450000), 2))
+            rel_rows.append(
+                {
+                    "order_id": int(order_ids[i]),
+                    "anchor_time": anchor_ts.iloc[i],
+                    "hist_order_id": int(order_ids[i] * 10 + j),
+                    "hist_loan_amount": amt,
+                    "hist_create_time": h_ts,
+                    "hist_repay_amount": float(np.round(amt * (0.55 if reloan_risk[i] > 0.7 else 1.15), 2)),
+                    "hist_repay_create_time": rep_ts,
+                }
+            )
+    pd.DataFrame(rel_rows).to_parquet(output_dir / "domain_reloan_history.parquet", index=False)
+
+    live_dur = np.where(live_risk > 1.0, rng.uniform(1.0, 2.8, size=n), rng.uniform(4.0, 16.0, size=n))
+    l_end = anchor_ts - pd.to_timedelta(rng.uniform(5.0, 60.0, size=n), unit="s")
+    l_start = l_end - pd.to_timedelta(live_dur, unit="s")
+    live_df = pd.DataFrame(
+        {
+            "order_id": order_ids,
+            "anchor_time": anchor_ts,
+            "liveness_start_time": l_start,
+            "liveness_success_time": l_end,
+            "order_liveness_score": np.clip(np.round(88.0 - 15.0 * live_risk), 20, 99),
+            "face_compare_matched": np.where(live_risk > 1.1, 2, 1),
+            "face_compare_score": np.clip(np.round(0.92 - 0.14 * live_risk, 4), 0.25, 0.99),
+            "order_dev_is_rooted": (live_risk > 1.5).astype(int),
+            "order_dev_is_emulator": (live_risk > 1.8).astype(int),
+        }
+    )
+    live_df.to_parquet(output_dir / "domain_order_liveness.parquet", index=False)
+
+    base_y = spine["label_bad"].to_numpy(dtype=np.float64)
+    new_logit = -0.85 + 1.2 * (base_y - 0.35) + 0.7 * reloan_risk + 0.65 * live_risk
+    spine["label_bad"] = rng.binomial(1, 1.0 / (1.0 + np.exp(-new_logit))).astype(np.int64)
+    spine.to_parquet(output_dir / "spine.parquet", index=False)
+    return output_dir
+

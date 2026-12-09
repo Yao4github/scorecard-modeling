@@ -1,0 +1,175 @@
+card_id: ng_order_b
+description: "Nigeria Reloan Order-Approval B-Card v1.0 (Tenants 8,9,200, is_new=0, anchor=order_approval)"
+country: NG
+currency: NGN
+anchor_type: order_approval
+routing_scene: ng_reloan_b
+natural_person_col: order_apply.bvn_no
+tenant_ids:
+  - 8
+  - 9
+  - 200
+is_new: 0
+database: merge
+
+champion:
+  version: b_ng_modelv1
+  meta_path: ../scorecard-ng/app/algorithm/b_ng_modelv1/model_meta.json
+  target_polarity: bad_is_1
+
+candidate:
+  target_polarity: bad_is_1
+  transforms_module: features/ng_a_transforms.py
+  registry_path: features/ng_b_feature_registry.json
+  recipe_path: features/recipes/ng_order_b.yaml
+  pit_sql_path: data/pit_sql/ng_b/spine.sql
+  default_dataset_path: tmp/datasets/ng_order_b_demo.parquet
+  default_multidomain_dir: tmp/datasets/ng_order_b_multidomain_demo
+  enriched_catalog_path: profiles/catalog_ng_a_enriched.json
+
+schema_contract:
+  order_id_col: order_apply.id
+  entity_id_col: order_apply.bvn_no
+  anchor_time_col: order_apply.create_time
+  due_date_col: order_apply.first_must_refund_time
+  overdue_days_col: order_apply.overdue_days
+  label_col: label_bad
+  dpd_threshold: 7
+  maturity_buffer_days: 7
+
+allowed_tables:
+  - order_apply
+  - order_repay
+  - order_extra
+  - user_info
+  - user_extra
+  - device_risk_record
+  - device_risk_detail
+  - device_app_feature
+  - netease_device_risk_check_result
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - user_mono_account
+  - user_bank_statement_transaction
+  - user_liveness_log
+  - face_compare_record
+
+anchor_forbidden_tables: []
+
+forbidden_tables:
+  - radar_dt_phill_customer
+  - radar_dt_phill_customer_202411
+  - user_wallet_account
+  - user_wallet_acgetmsisdnkycinfo
+  - risk_all_result_kyc
+  - user_features
+
+forbidden_feature_columns:
+  - order_apply.history_repay_count
+  - order_apply.status
+  - order_apply.overdue_days
+  - order_apply.overdue_interest
+  - order_apply.refund_amount
+  - order_apply.last_refund_time
+  - order_apply.extension_amount
+  - order_apply.extension_time
+  - order_apply.reject_time
+  - user_info.score
+  - user_info.is_scored
+
+pit_rules:
+  detail_tables:
+    - order_repay
+    - order_extra
+    - device_risk_record
+    - device_risk_detail
+    - device_app_feature
+    - netease_device_risk_check_result
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - user_mono_account
+    - user_bank_statement_transaction
+    - user_liveness_log
+    - face_compare_record
+  device_tables:
+    - device_risk_record
+    - device_risk_detail
+    - device_app_feature
+    - netease_device_risk_check_result
+  anchor_forbidden_columns: []
+  forbidden_string_literals_with_device_risk: []
+
+domains:
+  spine:
+    sql_path: data/pit_sql/ng_b/spine.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NG reloan mature B-card spine"
+  reloan_history:
+    sql_path: data/pit_sql/ng_b/domain_reloan_history.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "In-tenant prior order & repay history"
+  co_debt:
+    sql_path: data/pit_sql/ng_a/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Cross-tenant BVN co-debt history"
+  device_history:
+    sql_path: data/pit_sql/ng_a/domain_device_history.sql
+    tier: Tier-2
+    join_key: order_id
+    granularity: one_to_many
+    description: "Device swap & app reinstall history"
+  mono:
+    sql_path: data/pit_sql/ng_a/domain_mono.sql
+    tier: Tier-2-Sparse
+    join_key: order_id
+    granularity: one_to_many
+    description: "NG Mono Open Banking transactions"
+  order_liveness:
+    sql_path: data/pit_sql/ng_a/domain_order_liveness.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Order liveness, face compare & ORDER_SUCCESS device environment"
+
+cv_protocol:
+  n_time_folds: 3
+  meta_val_ratio: 0.10
+  oot_ratio: 0.15
+  min_positive_folds: 2
+  delta_ks_threshold: 0.003
+  delta_auc_threshold: 0.001
+  max_single_fold_drop: 0.005
+
+quality_gates:
+  max_missing_rate: 0.95
+  max_abs_corr: 0.95
+  warn_psi: 0.15
+  max_psi: 0.25
+  min_iv: 0.02
+
+score_scaling:
+  method: PDO_Formula
+  base_score: 600
+  pdo: 50
+  score_min: 300
+  score_max: 850
+  cutoffs: [0.18, 0.23, 0.30, 0.36, 0.42]
+
+stop_conditions:
+  max_feature_rounds: 25
+  max_model_rounds: 15
+  patience: 5
+  same_error_limit: 3
+  max_candidates_per_round: 3
+
+sparse_conditional_gates:
+  mono:
+    hit_indicator_col: mono_has_authorized
+    min_hit_support: 50
+    min_conditional_delta_ks: 0.005

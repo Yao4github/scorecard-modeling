@@ -6,7 +6,7 @@ steps:
   - name: attribution_funnel
     domain: attribution
     primitive: funnel_transition
-    allowed_anchors: [credit_granting, order_approval]
+    allowed_anchors: [credit_granting, mono_review, order_approval]
     params:
       prefix: attr
       unit_map:
@@ -30,7 +30,7 @@ steps:
   - name: kyc_bvn_cross_verify
     domain: kyc_verify
     primitive: cross_verify
-    allowed_anchors: [credit_granting, order_approval]
+    allowed_anchors: [credit_granting, mono_review, order_approval]
     params:
       prefix: kyc_ng
       checks:
@@ -57,7 +57,7 @@ steps:
   - name: cross_tenant_bvn_co_debt
     domain: co_debt
     primitive: co_debt_graph
-    allowed_anchors: [credit_granting, order_approval]
+    allowed_anchors: [credit_granting, mono_review, order_approval]
     params:
       prefix: ng_cd
       hist_time_col: hist_create_time
@@ -68,7 +68,7 @@ steps:
   - name: device_swap_window
     domain: device_history
     primitive: event_window
-    allowed_anchors: [credit_granting, order_approval]
+    allowed_anchors: [credit_granting, mono_review, order_approval]
     params:
       prefix: ng_dhist_swap
       time_col: swap_event_time
@@ -78,7 +78,7 @@ steps:
   - name: app_reinstall_funnel
     domain: device_history
     primitive: funnel_transition
-    allowed_anchors: [credit_granting, order_approval]
+    allowed_anchors: [credit_granting, mono_review, order_approval]
     params:
       prefix: ng_dhist
       passthrough_numeric_cols:
@@ -93,7 +93,7 @@ steps:
   - name: mono_cashflow_sparse
     domain: mono
     primitive: mono_tx_miner
-    allowed_anchors: [credit_granting, order_approval]
+    allowed_anchors: [credit_granting, mono_review, order_approval]
     params: {}
 
   - name: order_liveness_approval_only

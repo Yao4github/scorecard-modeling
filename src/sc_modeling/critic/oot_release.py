@@ -15,6 +15,9 @@ from sc_modeling.config import CardProfile
 from sc_modeling.gates.feature_quality import compute_psi
 from sc_modeling.gates.keep_drop_oracle import compute_metrics, score_champion_model
 from sc_modeling.gates.parity_gate import load_online_predictor_module, verify_model_parity
+from sc_modeling.loop.auto_fe_loop import _build_baseline_matrix, _load_domain_frames
+from sc_modeling.primitives.recipe_engine import execute_recipe, load_recipe
+from sc_modeling.release.bundle_exporter import export_production_bundle
 
 
 def release_on_locked_oot(
@@ -122,6 +125,182 @@ def release_on_locked_oot(
         encoding="utf-8",
     )
 
+    bundle_info = export_production_bundle(
+        release_dir=release_dir,
+        profile=profile,
+        meta_path=release_dir / "model_meta.json",
+        version=version,
+        golden_records=golden_records,
+        feature_names=features,
+        feature_domain=meta.get("feature_domain"),
+        canary_ratio=20,
+        publish_dir=publish_dir,
+    )
+    report.update(bundle_info)
+    (release_dir / "release_report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    if publish_dir is not None:
+        publish_dir.mkdir(parents=True, exist_ok=True)
+        for fname in ("model_meta.json", "parity_golden.json", "release_report.json"):
+            shutil.copy2(release_dir / fname, publish_dir / fname)
+
+    return report
+
+
+def release_multidomain_on_locked_oot(
+    dataset_dir: Path,
+    profile: CardProfile,
+    meta_path: Path,
+    version: str,
+    recipe_path: Path | None = None,
+    canary_ratio: int = 20,
+    publish_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Unlock Locked OOT once for multi-domain auto-fe models and export full production bundle."""
+    vault_path = profile.project_root / "tmp" / "oot_vault" / f"{profile.card_id}_oot_indices.json"
+    if not vault_path.exists():
+        raise FileNotFoundError(f"OOT vault not found ({vault_path}). Run auto-fe first.")
+
+    vault = json.loads(vault_path.read_text(encoding="utf-8"))
+    domain_frames = _load_domain_frames(dataset_dir)
+    spine_df = domain_frames["spine"].copy()
+    time_col = "anchor_time" if "anchor_time" in spine_df.columns else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
+    label_col = str(profile.schema_contract.get("label_col", "label_bad"))
+
+    sorted_spine = spine_df.sort_values(time_col, kind="mergesort").reset_index(drop=True)
+    oot_start = int(vault["oot_row_start"])
+    dev_spine = sorted_spine.iloc[:oot_start].copy()
+    oot_spine = sorted_spine.iloc[oot_start:].copy()
+
+    default_recipe = profile.default_recipe_path or (
+        profile.project_root
+        / "features"
+        / "recipes"
+        / ("ng_full_lifecycle.yaml" if profile.country == "NG" else "ug_full_lifecycle.yaml")
+    )
+    resolved_recipe = (recipe_path or default_recipe).resolve()
+    recipe_spec = load_recipe(resolved_recipe)
+
+    cand_df, recipe_meta = execute_recipe(recipe_spec, domain_frames, profile)
+    base_df, _ = _build_baseline_matrix(domain_frames, cand_df, profile)
+    merged_df = base_df.merge(
+        cand_df[[c for c in cand_df.columns if c == "order_id" or c not in base_df.columns]],
+        on="order_id",
+        how="left",
+    ).set_index("order_id")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    features = list(meta["features"])
+
+    x_dev = merged_df.loc[dev_spine["order_id"].to_numpy(), features].apply(pd.to_numeric, errors="coerce")
+    x_oot = merged_df.loc[oot_spine["order_id"].to_numpy(), features].apply(pd.to_numeric, errors="coerce")
+    y_oot = oot_spine[label_col].to_numpy(dtype=np.int64)
+
+    online_mod = load_online_predictor_module(profile.predictor_path)
+    pure_tree = online_mod.PurePythonTreePredictor(meta["tree_structure_dump"])
+    polarity = str(meta.get("target_polarity", profile.candidate_target_polarity))
+
+    x_oot_mat = x_oot.to_numpy(dtype=np.float64)
+    p_oot = np.array([pure_tree.predict_proba(x_oot_mat[i])[0] for i in range(len(x_oot_mat))], dtype=np.float64)
+    if polarity == "good_is_1":
+        p_oot = 1.0 - p_oot
+
+    n_dev_probe = min(500, len(x_dev))
+    x_dev_mat = x_dev.iloc[:n_dev_probe].to_numpy(dtype=np.float64)
+    p_dev = np.array([pure_tree.predict_proba(x_dev_mat[i])[0] for i in range(n_dev_probe)], dtype=np.float64)
+    if polarity == "good_is_1":
+        p_dev = 1.0 - p_dev
+
+    oot_metrics_cand = compute_metrics(y_oot, p_oot)
+    score_psi = compute_psi(pd.Series(p_dev), pd.Series(p_oot))
+
+    parity = verify_model_parity(
+        meta_path=meta_path,
+        samples_df=x_oot,
+        profile=profile,
+        offline_probs=p_oot,
+        true_labels=y_oot,
+    )
+
+    # Safely evaluate Champion Swap-Set only when existing champion features overlap identically
+    champ_metrics: dict[str, float] | None = None
+    ks_lift: float | None = None
+    swap_set: dict[str, Any] | None = None
+    champ_status = "new_card_or_feature_set_upgraded"
+    if profile.champion_meta_path.exists():
+        champ_meta = json.loads(profile.champion_meta_path.read_text(encoding="utf-8"))
+        champ_feats = list(champ_meta.get("features", []))
+        if champ_feats and all(f in merged_df.columns for f in champ_feats):
+            x_champ_oot = merged_df.loc[oot_spine["order_id"].to_numpy(), champ_feats]
+            p_champ_oot = score_champion_model(x_champ_oot, profile)
+            champ_metrics = compute_metrics(y_oot, p_champ_oot)
+            ks_lift = round(oot_metrics_cand["ks"] - champ_metrics["ks"], 5)
+            thr_c = float(np.quantile(p_champ_oot, 0.70))
+            thr_n = float(np.quantile(p_oot, 0.70))
+            swap_in = (~(p_oot >= thr_n)) & (p_champ_oot >= thr_c)
+            swap_out = (p_oot >= thr_n) & (~(p_champ_oot >= thr_c))
+            swap_set = {
+                "swap_in_count": int(swap_in.sum()),
+                "swap_in_bad_rate": round(float(y_oot[swap_in].mean()), 4) if swap_in.any() else None,
+                "swap_out_count": int(swap_out.sum()),
+                "swap_out_bad_rate": round(float(y_oot[swap_out].mean()), 4) if swap_out.any() else None,
+            }
+            champ_status = "compared"
+
+    release_dir = profile.project_root / "tmp" / "release" / version
+    release_dir.mkdir(parents=True, exist_ok=True)
+    out_meta = dict(meta)
+    out_meta["model_version"] = version
+    (release_dir / "model_meta.json").write_text(
+        json.dumps(out_meta, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    golden_records = x_oot.iloc[: min(100, len(x_oot))].to_dict(orient="records")
+    for idx, rec in enumerate(golden_records):
+        rec["__expected_p_bad__"] = float(p_oot[idx])
+    (release_dir / "parity_golden.json").write_text(
+        json.dumps(golden_records, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    domain_map = meta.get("feature_domain") or recipe_meta.get("feature_domain")
+    bundle_info = export_production_bundle(
+        release_dir=release_dir,
+        profile=profile,
+        meta_path=release_dir / "model_meta.json",
+        version=version,
+        golden_records=golden_records,
+        feature_names=features,
+        feature_domain=domain_map,
+        canary_ratio=canary_ratio,
+        publish_dir=publish_dir,
+    )
+
+    report = {
+        "version": version,
+        "card_id": profile.card_id,
+        "country": profile.country,
+        "anchor_type": profile.anchor_type,
+        "oot_count": len(oot_spine),
+        "oot_metrics_challenger": oot_metrics_cand,
+        "champion_comparison": champ_status,
+        "oot_metrics_champion": champ_metrics,
+        "oot_ks_lift_vs_champion": ks_lift,
+        "oot_prob_psi": round(score_psi, 5),
+        "swap_set": swap_set,
+        "parity_passed": bool(parity.passed and bundle_info["online_transforms_parity"]["passed"]),
+        "parity_details": parity.to_dict(),
+        "release_dir": str(release_dir),
+        **bundle_info,
+    }
+    (release_dir / "release_report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
     if publish_dir is not None:
         publish_dir.mkdir(parents=True, exist_ok=True)
         for fname in ("model_meta.json", "parity_golden.json", "release_report.json"):

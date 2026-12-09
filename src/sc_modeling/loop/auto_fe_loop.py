@@ -227,7 +227,7 @@ def run_auto_fe_loop(
 ) -> dict[str, Any]:
     """Run Gate 2 Sentinel + Domain-wise Dual-Track Gate 4 + SHAP Pruning + Gate 5 Parity."""
     run_id = run_id or f"autofe_{profile.card_id}_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    default_recipe = (
+    default_recipe = profile.default_recipe_path or (
         profile.project_root
         / "features"
         / "recipes"
@@ -408,6 +408,14 @@ def run_auto_fe_loop(
         version=f"{profile.card_id}_autofe_{run_id}",
         profile=profile,
     )
+    meta_dict["card_id"] = profile.card_id
+    meta_dict["country"] = profile.country
+    meta_dict["anchor_type"] = profile.anchor_type
+    meta_dict["routing_scene"] = profile.routing_scene
+    meta_dict["feature_domain"] = {
+        f: feature_domain.get(f, "crc" if profile.country == "NG" and "crc" in domain_frames else "baseline")
+        for f in final_features
+    }
     meta_path = art_dir / "model_meta.json"
     meta_path.write_text(json.dumps(meta_dict, ensure_ascii=False, indent=2), encoding="utf-8")
 

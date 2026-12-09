@@ -48,8 +48,18 @@
    - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵）及 `diagnostics_summary.json` 供独立 Critic 审图。
 9. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
    - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
-10. `uv run sc-model release-oot --profile <card> --version <new_ver>`
-   - **Stage 5（Locked OOT 一次性解封验收）**：评估物理隔离的 OOT 集与 Champion Swap-Set，生成 `model_meta.json`、`parity_golden.json`、`release_report.json`。
+9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20]`
+   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
+
+---
+
+## 4. 5 大投产级卡种 Profile 矩阵（v1.0）
+
+- **NG 首贷授信 A 卡**：`ng_a_credit`（租户 `9`, `credit_granting`, 禁用 Mono/活体/人脸）
+- **NG Mono 增信复核卡**：`ng_mono_review`（租户 `9`, `mono_review`, 启用 Mono + 条件增益门控，禁用活体/人脸）
+- **NG 复贷提单 B 卡**：`ng_order_b`（租户 `8,9,200`, `is_new=0`, `order_approval`, 启用历史借还/共债/Mono/活体人脸）
+- **UG 首贷授信 A 卡**：`ug_a_credit`（租户 `85,89,90,91,92`, `credit_granting`, 启用 NIN/MoMo 钱包，禁用 Mono/CRC/FCR/BVN）
+- **UG 复贷提单 B 卡**：`ug_order_b`（租户 `85,89,90,91,92`, `is_new=0`, `order_approval`, 启用历史借还/UG 钱包/活体人脸，禁用 Mono/CRC/FCR/BVN）
 
 ---
 
