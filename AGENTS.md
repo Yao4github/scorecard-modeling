@@ -28,8 +28,8 @@
 
 1. `uv run sc-model schema-sync --profile <card>`
    - **全栈语义同步（只读）**：从 `../XYCLoan` Java Entity 与 `../app-android` Kotlin 采集器解析 `<表名>.<字段名>`、30 键手势 JSON 与设备字典结构，生成 `profiles/catalog_<card>_enriched.json` 与 `skills/<card>_multidomain_schema.md`。
-2. `uv run sc-model extract --profile <card> --domains all`
-   - **分域 PIT 只读抽数**：先强制过 Gate 1 AST 检查，再通过环境变量连接只读库抽取 `spine.parquet` + 分域 `domain_*.parquet`。
+2. `uv run sc-model extract --profile <card> [--env test|prod] --domains all`
+   - **分域 PIT 只读抽数**：先强制过 Gate 1 AST 检查，若传入 `--env test|prod` 则严格读取 `./tmp/.env.<env>` 并输出到 `./tmp/datasets/<env>/<card_id>/`（彻底隔离测试与生产样本）。
 3. `uv run sc-model eda --profile <card> [--dataset-dir <dir>] [--slice-by all|dim1,dim2]`
    - **多域自动数据剖析**：统计各域月度 PIT 覆盖率、JSON 键覆盖率、单变量 IV/KS/PSI 排行并生成挖掘假设清单；若存在 `domain_slices.parquet` 同步输出 13 维切片分析。
 4. `uv run sc-model slice-mine --profile <card> [--dataset-dir <dir>] [--slice-by all]`
@@ -60,6 +60,19 @@
 - **NG 复贷提单 B 卡**：`ng_order_b`（租户 `8,9,200`, `is_new=0`, `order_approval`, 启用历史借还/共债/Mono/活体人脸）
 - **UG 首贷授信 A 卡**：`ug_a_credit`（租户 `85,89,90,91,92`, `credit_granting`, 启用 NIN/MoMo 钱包，禁用 Mono/CRC/FCR/BVN）
 - **UG 复贷提单 B 卡**：`ug_order_b`（租户 `85,89,90,91,92`, `is_new=0`, `order_approval`, 启用历史借还/UG 钱包/活体人脸，禁用 Mono/CRC/FCR/BVN）
+
+---
+
+## 5. 多环境数据库路由规则（`test` vs `prod`）
+
+- **凭据物理隔离（均放 `./tmp/`，禁止入 Git）**：
+  - `./tmp/.env.test`：测试库（如 `SC_DB_NAME=merge`）
+  - `./tmp/.env.prod`：生产只读从库（如 `SC_DB_NAME=uganda_db`）
+  - 执行 `extract --env <env>` 时框架直接加载对应 `./tmp/.env.<env>`（不继承旧 Shell 变量），并强制分目录输出至 `./tmp/datasets/<env>/<card_id>/`。
+- **AI 自动路由铁律**：
+  1. **查表结构 / 字段核对 / SQL 调试 / 验证代码逻辑**：默认走 **`test`**（`mcp:mysql-aliyun-test-cn` 或 `--env test`）；
+  2. **用户明确要求连接「生产 / prod / 线上真实数据 / 正式抽数 / 正式建模」**：走 **`--env prod`** 只读从库（严禁写入/DDL，先单域探查再全抽）；
+  3. **需求未指明环境但需拉取真实业务数据**：严禁私自盲连 `prod`，必须先向用户确认走 `test` 还是 `prod`。
 
 ---
 

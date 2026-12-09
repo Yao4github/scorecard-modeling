@@ -80,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ext = sub.add_parser("extract", help="Read-only PIT extraction per domain into Parquet")
     p_ext.add_argument("--profile", required=True)
     p_ext.add_argument("--domains", default="all")
+    p_ext.add_argument("--env", choices=["test", "prod"], default=None, help="Load ./tmp/.env.<env> directly")
     p_ext.add_argument("--output-dir", default=None)
 
     p_eda = sub.add_parser("eda", help="Run automated multi-domain EDA and hypothesis generation")
@@ -189,8 +190,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "extract":
         doms = None if args.domains == "all" else _parse_csv_arg(args.domains)
-        out_dir = Path(args.output_dir).resolve() if args.output_dir else profile.default_multidomain_dir
-        res = extract_domains_from_db(profile, domains=doms, output_dir=out_dir)
+        out_dir = Path(args.output_dir).resolve() if args.output_dir else None
+        res = extract_domains_from_db(profile, domains=doms, output_dir=out_dir, env=args.env)
         _print_json(res)
         return 0 if res["passed"] else 1
 
