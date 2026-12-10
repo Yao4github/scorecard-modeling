@@ -20,6 +20,8 @@
    - **Tier-1（优先自动循环）**：仅依赖现役 `rcp_crc_risk_control_features` / `rcp_crc_report` / `user_info` 已落库列，可在 Python `etl.py` 内存实时计算的特征（零后端改动直发）；
    - **Tier-2（审批队列）**：需改动 `XYCLoan` Java ETL 或新增库表字段的底层特征，仅登记需求不阻塞 Tier-1 循环。
 6. **只读保护与临时目录**：对 `../scorecard-ng/` 仅做只读引用（一致性门禁加载 `PurePythonTreePredictor` 与冠军 `model_meta.json`）；临时脚本、样本 Parquet 与诊断图一律放入 `./tmp/`，严禁使用内联 `python -c`。
+7. **产物目录租户前缀隔离**：所有运行时模型结果目录（`tmp/{artifacts,diagnostics,eda,release}/`）必须通过 `CardProfile.scoped_dir_name(...)` 统一注入租户 ID 前缀（单租户 `t9_*`、多租户 `t8_9_200_*` / `t85_89_90_91_92_*`），严禁裸目录跨租户混存。
+8. **测试与自检输出零污染**：`pytest` 通过 `tests/conftest.py` 设置 `SC_MODEL_OUTPUT_ROOT` 全程隔离至 `tmp_path`；独立 `sc-model score-harness` 输出隔离至 `tmp/harness_runs/`；严禁把合成测试数据写入正式 `tmp/` 或 `runs/`。
 
 ---
 

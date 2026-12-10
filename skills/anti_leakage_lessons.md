@@ -35,3 +35,28 @@
 ## 6. 短周期标签（`fpd1`）噪声误导训练
 - **反模式表现**：直接用 `order_apply.overdue_days >= 1` 作为训练标签，引入大量 `1–14` 天支付失败/遗忘但会自愈的噪声样本，导致概率校准偏移与模型学歪。
 - **硬规矩**：多标签场景下应跑 `ablate_labels`（如 `fpd15`、`fpd7`、`fpd1`）交叉评估矩阵；通常以 `fpd15` 作为主训练标签能同步在 `FPD1+` / `FPD7+` / `FPD15+` 上获得最优泛化与校准。
+
+## 7. 首复贷建模客群误用 `order_apply.is_first` 漏掉高危首贷样本
+- **反模式表现**：在 SQL `WHERE` 条件中用 `order_apply.is_first = 1` 定义首贷（或 `is_first = 0` 定义复贷）。`order_apply.is_first` 实际标记首次**提交申请**（`order_count == 0`）；若用户首笔申请被拒或放弃后再次申请并放款，该首笔放款单 `is_first = 0`、但 `is_usernew = 1`。租户 9 生产库实测该漏掉人群占比 `7.01%`（`n=830`），且风险显著高于常规首申首放（`FPD15 = 51.21%` vs `46.71%`）。
+- **硬规矩**：
+  - 全工作台首复贷样本划分**一律以 `order_apply.is_usernew` 为唯一真源**：首贷过滤 `order_apply.is_usernew = 1`，复贷过滤 `order_apply.is_usernew = 2`；
+  - 新增卡种或分析 SQL 前必须在 `../XYCLoan/` 核实业务赋值逻辑，禁止凭列名字面猜测业务口径。
+
+## 8. 诊断图样本内虚高、字典序分箱错乱、单调耦合与毫秒/秒单位误判
+- **反模式表现**：
+  1. `diagnose` / `critic-check` 缺乏 OOS 预测文件时退化为在 `Dev+Meta` 全量上评估，造成图 1/图 4/图 5 虚高；
+  2. 分箱区间标签按字符串排序导致 `"-0.01"` 排在 `"-0.59"` 之前、`"100000"` 排在 `"5000"` 之前，误导单调性判断；
+  3. 将特征报告方向 `risk_direction` 直接等价于树模型 `monotone_constraints`（`d3_credit_hour` 等钟形非单调特征强行加单调约束反而损效）；
+  4. 把秒级字段当毫秒换算：如 `netease_device_risk_check_result.up_time` / `lock_time` 原生单位为**秒**，误按 `/ 3600000.0` 转小时导致分裂阈值全部缩成 `0.009 ~ 0.30` 小时。
+- **硬规矩**：
+  - `model-loop` 必须导出 `oos_eval_preds.parquet`（Expanding Fold OOF + Meta-Val），`critic-check` 默认禁止 `in_sample_warning`；
+  - 诊断分箱严格按区间数值左边界升序排列；Recipe 中 `monotone_constraint`（`-1/0/1`）与展示用 `risk_direction` 解耦，非单调特征显式配 `0`；
+  - 所有单位换算必须抽查生产库真实分布与 `online_transforms.py` 树阈值量级是否一致（`netease_device_risk_check_result.up_time` / `lock_time` 转小时统一 `/ 3600.0`）。
+
+## 9. 生产从库跨表 `BVN` Collation 冲突与慢查询索引避坑
+- **反模式表现**：
+  1. `rcp_crc_report.bvn_number`（`utf8mb4_0900_ai_ci`）直接关联 `user_info.bvn_no`（`utf8mb4_general_ci`）或 `order_apply.bvn_no`（`utf8_general_ci`），触发 `MySQL Error 1267: Illegal mix of collations`；
+  2. 在过滤条件中对索引列包函数（如 `DATE_ADD(order_apply.first_must_refund_time, INTERVAL 15 DAY) < CURRENT_DATE()`）或在 `rcp_product_credit` 批查中写 `WHERE tenant_id = 9 AND user_id IN (...)` 导致放弃 `user_id` 高选择性索引、查询超时。
+- **硬规矩**：
+  - 跨表 `BVN` 关联显式指定被驱动表同序校验：`crc.bvn_number = cu.bvn_no COLLATE utf8mb4_0900_ai_ci`，既消 Error 1267 又保留 `idx_bvn_number` 索引可下推（Sargable）；
+  - 到期成熟过滤改写为常量侧算术 `order_apply.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)`；批查 `rcp_product_credit` 优先直接 `WHERE user_id IN (...)`（命中主索引后再于内存或外层按 `tenant_id` 过滤）。
