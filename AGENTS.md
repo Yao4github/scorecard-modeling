@@ -47,8 +47,12 @@
    - **Gate 2 + Gate 3（防泄漏哨兵 + 特征质量门控）**：验证时间与实体折间零重叠、Fit/Transform 扰动哨兵不变性、缺失率/方差/共线性/IV/跨月 PSI。
 7. `uv run sc-model evaluate --profile <card> [--candidates f1,f2]`
    - **Gate 4（Time-CV Keep/Drop 裁判）**：复现现役 Champion 基线，在 3 折 Expanding Time-Split 上评估候选特征，输出 `KEEP` / `DROP` 并追加写入 `runs/experiment_ledger.jsonl`。
-8. `uv run sc-model diagnose --profile <card> [--run-id <id>]`
-   - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵）及 `diagnostics_summary.json` 供独立 Critic 审图。
+9. `uv run sc-model diagnose --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--run-id <id>]`
+   - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵或无 Champion 降级 Lift/ROI 图）及 `diagnostics_summary.json` 供独立 Critic 审图。
+10. `uv run sc-model critic-check --profile <card> --meta-path <path> --run-id <id>`
+    - **Layer 3（独立 Critic 红旗门禁与审图包）**：执行 7 项确定性红旗检查与 Gate 5 Parity，导出 `critic_packet.json` 并按 `.agents/skills/scorecard-critic/SKILL.md` 移交独立只读子代理审图（未获 `APPROVE` 禁止解封 OOT）。
+11. `uv run sc-model score-harness [--traps-only]`
+    - **Layer 4（Harness 自身综合打分）**：运行 15 条防泄漏/极性/稳定性陷阱（`harness/score_harness.py`）+ 3 组 Macro E2E 基准任务 + CLI 轨迹纪律断言，输出 `tmp/harness/harness_scorecard.json`。
 9. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
    - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
 9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20]`
@@ -76,6 +80,7 @@
   1. **查表结构 / 字段核对 / SQL 调试 / 验证代码逻辑**：默认走 **`test`**（`mcp:mysql-aliyun-test-cn` 或 `--env test`）；
   2. **用户明确要求连接「生产 / prod / 线上真实数据 / 正式抽数 / 正式建模」**：走 **`--env prod`** 只读从库（严禁写入/DDL，先单域探查再全抽）；
   3. **需求未指明环境但需拉取真实业务数据**：严禁私自盲连 `prod`，必须先向用户确认走 `test` 还是 `prod`。
+  4. **时间口径铁律（禁止擅自跨时区换算）**：用户指定的所有查询/评估时间点或区间（如 `2026-12-09 15:43` 以后），**默认均为数据库字段中的原生业务时间**，直接用于 `create_time` / `update_time` 等 SQL 条件过滤，**严禁擅自按北京时间（UTC+8）加减时区偏移**；仅当用户明确标注“北京时间 / CST / 本地时间”时才执行换算。
 
 ---
 
