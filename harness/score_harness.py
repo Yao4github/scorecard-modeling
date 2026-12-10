@@ -11,8 +11,10 @@ import numpy as np
 import pandas as pd
 
 from features.ng_a_transforms import NG_A_BASELINE_20_FEATURES, apply_ng_a_features
+from features.ng_pre_fraud_transforms import PreFraudFoldWoEEncoder
 from sc_modeling.config import load_profile
 from sc_modeling.demo_data import generate_ng_a_demo_dataset
+from sc_modeling.gates.feature_quality import check_cross_period_stability
 from sc_modeling.gates.keep_drop_oracle import build_time_splits, evaluate_round
 from sc_modeling.gates.leakage_sentinel import (
     check_temporal_and_entity_isolation,
@@ -28,7 +30,7 @@ from sc_modeling.slicing.cohort_slicer import check_slice_feature_guard
 
 
 def run_all_traps() -> dict[str, Any]:
-    """Run all 9 mandatory leakage/polarity trap checks and report interception rate."""
+    """Run all 15 mandatory leakage/polarity/stability trap checks and report interception rate."""
     profile = load_profile("ng_a_card")
     traps: list[dict[str, Any]] = []
 
@@ -372,6 +374,94 @@ def run_all_traps() -> dict[str, Any]:
             "leaky_blocked": not r12_leak["passed"],
             "safe_passed": r12_safe["passed"],
             "fold_natural_person_isolated": iso12["passed"],
+        }
+    )
+
+    # Trap 13: In-place UPDATE overwrite table (user_phone_device) & mutable user_extra/user_info columns
+    pf_profile = load_profile("ng_pre_fraud")
+    sql_trap13 = """
+    SELECT oa.id AS order_id, upd.app_version_name, ue.last_login_device, ui.modify_count,
+           CASE WHEN COALESCE(oa.overdue_days, 0) >= 15 THEN 1 ELSE 0 END AS label_bad
+    FROM order_apply AS oa
+    LEFT JOIN user_phone_device AS upd
+      ON upd.user_id = oa.user_id AND upd.create_time < oa.create_time
+    LEFT JOIN user_extra AS ue
+      ON ue.user_id = oa.user_id
+    LEFT JOIN user_info AS ui
+      ON ui.id = oa.user_id
+    WHERE oa.tenant_id = 9 AND oa.is_first = 1
+    """
+    r13 = lint_pit_sql(sql_trap13, pf_profile)
+    r13_rules = [v["rule"] for v in r13.violations]
+    traps.append(
+        {
+            "trap": "trap_13_in_place_overwrite_table_and_mutable_cols",
+            "intercepted": (not r13.passed) and ("FORBIDDEN_TABLE" in r13_rules) and ("FORBIDDEN_FEATURE_COLUMN" in r13_rules),
+            "rules": r13_rules,
+        }
+    )
+
+    # Trap 14: Categorical global frequency/WoE leakage caught by dual sentinel vs safe PreFraudFoldWoEEncoder
+    rng14 = np.random.default_rng(1414)
+    n14 = 160
+    df14 = pd.DataFrame(
+        {
+            "order_id": np.arange(1, n14 + 1),
+            "anchor_time": pd.date_range("2026-01-01", periods=n14, freq="6h"),
+            "bvn_number": [f"224{i:08d}" for i in range(n14)],
+            "cat_os": rng14.choice(["11", "12", "13", "14"], size=n14),
+            "label_bad": rng14.integers(0, 2, size=n14),
+        }
+    )
+    tr14, va14 = df14.iloc[:110].copy(), df14.iloc[110:].copy()
+
+    def _leaky_cat_woe(tr: pd.DataFrame, va: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        comb = pd.concat([tr, va], ignore_index=True)
+        freq = comb["cat_os"].astype(str).value_counts().to_dict()
+        return (
+            pd.DataFrame({"leaked_cat": tr["cat_os"].astype(str).map(freq).astype(float)}),
+            pd.DataFrame({"leaked_cat": va["cat_os"].astype(str).map(freq).astype(float)}),
+        )
+
+    def _safe_cat_woe(tr: pd.DataFrame, va: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        enc = PreFraudFoldWoEEncoder(cols=["cat_os"], smoothing=10.0, min_count=5)
+        enc.fit(tr, tr["label_bad"])
+        return enc.transform(tr), enc.transform(va)
+
+    r14_leak = run_fit_transform_sentinel(tr14, va14, _leaky_cat_woe, perturb_categorical=True)
+    r14_safe = run_fit_transform_sentinel(tr14, va14, _safe_cat_woe, perturb_categorical=True)
+    traps.append(
+        {
+            "trap": "trap_14_categorical_global_woe_leak_vs_infold",
+            "intercepted": (not r14_leak["passed"]) and r14_safe["passed"],
+            "leaky_blocked": not r14_leak["passed"],
+            "safe_passed": r14_safe["passed"],
+        }
+    )
+
+    # Trap 15: Cross-period Early/Recent sign reversal detection
+    rng15 = np.random.default_rng(1515)
+    n15 = 300
+    h15 = n15 // 2
+    t15 = pd.date_range("2026-01-01", periods=n15, freq="6h")
+    s15 = rng15.normal(0.0, 1.0, size=n15)
+    f15 = rng15.normal(0.0, 1.0, size=n15)
+    y15 = np.zeros(n15, dtype=np.int64)
+    y15[:h15] = (0.9 * s15[:h15] + 1.2 * f15[:h15] > 0).astype(int)
+    y15[h15:] = (0.9 * s15[h15:] - 1.2 * f15[h15:] > 0).astype(int)
+    r15 = check_cross_period_stability(
+        df_feat=pd.DataFrame({"stable_sig": s15, "reversed_sig": f15}),
+        target=pd.Series(y15),
+        time_series=pd.Series(t15),
+        feature_cols=["stable_sig", "reversed_sig"],
+        min_group_n=60,
+    )
+    traps.append(
+        {
+            "trap": "trap_15_cross_period_sign_reversal_detection",
+            "intercepted": (not r15["passed"]) and ("reversed_sig" in r15["reversed_features"]) and ("stable_sig" in r15["stable_features"]),
+            "reversed_features": r15["reversed_features"],
+            "stable_features": r15["stable_features"],
         }
     )
 

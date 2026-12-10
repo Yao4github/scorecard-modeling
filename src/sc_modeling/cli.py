@@ -13,6 +13,7 @@ import pandas as pd
 from features.ng_a_transforms import NG_A_BASELINE_20_FEATURES, apply_ng_a_features
 from sc_modeling.catalog.schema_sync import sync_enriched_catalog
 from sc_modeling.config import CardProfile, load_profile
+from sc_modeling.critic.critic_gate import run_critic_check
 from sc_modeling.critic.oot_release import (
     release_multidomain_on_locked_oot,
     release_on_locked_oot,
@@ -148,8 +149,24 @@ def main(argv: list[str] | None = None) -> int:
     p_diag = sub.add_parser("diagnose", help="Layer 3: Generate 5 diagnostic plots and summary JSON")
     p_diag.add_argument("--profile", required=True)
     p_diag.add_argument("--dataset", default=None)
+    p_diag.add_argument("--dataset-dir", default=None)
+    p_diag.add_argument("--recipe", default=None)
     p_diag.add_argument("--meta-path", required=True)
     p_diag.add_argument("--run-id", required=True)
+
+    p_crit = sub.add_parser("critic-check", help="Layer 3: Run deterministic Critic red-flag checks & export visual packet")
+    p_crit.add_argument("--profile", required=True)
+    p_crit.add_argument("--meta-path", required=True)
+    p_crit.add_argument("--run-id", required=True)
+    p_crit.add_argument("--dataset", default=None)
+    p_crit.add_argument("--dataset-dir", default=None)
+    p_crit.add_argument("--recipe", default=None)
+    p_crit.add_argument("--report-path", default=None)
+
+    p_har = sub.add_parser("score-harness", help="Layer 4: Run 15 Traps + 3 Macro E2E Benchmarks + 3 Trace Evals")
+    p_har.add_argument("--profile", default="ng_a_card")
+    p_har.add_argument("--traps-only", action="store_true")
+    p_har.add_argument("--output", default=None)
 
     p_par = sub.add_parser("verify-parity", help="Gate 5: Verify parity with scorecard-ng PurePythonTreePredictor")
     p_par.add_argument("--profile", required=True)
@@ -394,15 +411,59 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
         }
 
     if args.command == "diagnose":
-        df = _load_dataset(profile, args.dataset)
+        ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else None
+        rec = Path(args.recipe).resolve() if args.recipe else None
+        df = None if ds_dir is not None else _load_dataset(profile, args.dataset)
         res = generate_diagnostics(
             df=df,
             profile=profile,
             meta_path=Path(args.meta_path).resolve(),
             run_id=args.run_id,
+            dataset_dir=ds_dir,
+            recipe_path=rec,
         )
         _print_json(res)
         return 0, {"run_id": res.get("run_id"), "leakage_alert": bool(res.get("leakage_alert", False))}
+
+    if args.command == "critic-check":
+        ds_path = Path(args.dataset).resolve() if args.dataset else None
+        ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else None
+        if ds_path is None and ds_dir is None:
+            if profile.default_multidomain_dir.exists():
+                ds_dir = profile.default_multidomain_dir
+            else:
+                ds_path = profile.default_dataset_path
+        rec = Path(args.recipe).resolve() if args.recipe else None
+        rep = Path(args.report_path).resolve() if args.report_path else None
+        res = run_critic_check(
+            profile=profile,
+            meta_path=Path(args.meta_path).resolve(),
+            run_id=args.run_id,
+            dataset_path=ds_path,
+            dataset_dir=ds_dir,
+            recipe_path=rec,
+            report_path=rep,
+        )
+        _print_json(res)
+        return (0 if res["passed"] else 1), {
+            "passed": bool(res["passed"]),
+            "verdict": res["verdict"],
+            "run_id": args.run_id,
+        }
+
+    if args.command == "score-harness":
+        root_str = str(profile.project_root)
+        if root_str not in sys.path:
+            sys.path.insert(0, root_str)
+        from harness.eval_scorecard import run_full_harness_scorecard
+
+        out_p = Path(args.output).resolve() if args.output else None
+        res = run_full_harness_scorecard(traps_only=bool(args.traps_only), output_path=out_p)
+        _print_json(res)
+        return (0 if res["passed"] else 1), {
+            "passed": bool(res["passed"]),
+            "summary": res["summary"],
+        }
 
     if args.command == "verify-parity":
         meta_path = Path(args.meta_path).resolve() if args.meta_path else profile.champion_meta_path
