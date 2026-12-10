@@ -693,8 +693,10 @@ def build_ng_pre_fraud_feature_frame(
 
     nd_up = pd.to_numeric(m1["nd_up_time"], errors="coerce")
     nd_lk = pd.to_numeric(m1["nd_lock_time"], errors="coerce")
-    nd_up_h = nd_up / 3600_000.0
-    nd_lk_h = nd_lk / 3600_000.0
+    # 生产库实测 netease_device_risk_check_result.up_time 与 lock_time 原始单位均为秒（非毫秒）
+    # up_time: p50=115,920s(约32.2h), max=26,091,987s(约302d)；lock_time: p50=39,867s(约11.1h)
+    nd_up_h = nd_up / 3600.0
+    nd_lk_h = nd_lk / 3600.0
     add_num("Round0_Base", "d1_nd_up_time_hours", nd_up_h)
     add_num("Round0_Base", "d1_nd_lock_time_hours", nd_lk_h)
     add_num("Round0_Base", "d1_nd_lock_to_up_ratio", nd_lk / nd_up.replace(0, np.nan))

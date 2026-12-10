@@ -1,7 +1,7 @@
--- D1: Pre-Credit NetEase Device Environment (PIT < oa.create_time, user_phone_device purged)
+-- D1: Pre-Credit NetEase Device Environment (PIT < LEAST(first_credit_time, oa.create_time), user_phone_device purged)
 SELECT
     oa.id AS order_id,
-    oa.create_time AS anchor_time,
+    LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time) AS anchor_time,
     nd.id AS nd_id,
     nd.create_time AS nd_create_time,
     nd.device_id AS nd_device_id,
@@ -34,12 +34,23 @@ SELECT
     nd.language AS nd_language,
     nd.user_region AS nd_user_region
 FROM order_apply AS oa
+LEFT JOIN (
+    SELECT
+        user_id,
+        tenant_id,
+        MIN(create_time) AS first_credit_time
+    FROM rcp_product_credit
+    WHERE tenant_id = 9
+    GROUP BY user_id, tenant_id
+) AS pc
+    ON pc.user_id = oa.user_id
+    AND pc.tenant_id = oa.tenant_id
 LEFT JOIN netease_device_risk_check_result AS nd
     ON nd.id = (
         SELECT nd2.id
         FROM netease_device_risk_check_result AS nd2
         WHERE nd2.user_id = oa.user_id
-          AND nd2.create_time < oa.create_time
+          AND nd2.create_time < LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time)
         ORDER BY nd2.create_time DESC, nd2.id DESC
         LIMIT 1
     )

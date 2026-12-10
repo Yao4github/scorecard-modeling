@@ -2,7 +2,7 @@
 SELECT
     oa.id AS order_id,
     oa.bvn_no AS bvn_number,
-    oa.create_time AS anchor_time,
+    LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time) AS anchor_time,
     hist.id AS hist_order_id,
     hist.tenant_id AS hist_tenant_id,
     hist.user_id AS hist_user_id,
@@ -18,14 +18,25 @@ SELECT
     rep.repay_amount AS repay_amount,
     rep.create_time AS repay_create_time
 FROM order_apply AS oa
+LEFT JOIN (
+    SELECT
+        user_id,
+        tenant_id,
+        MIN(create_time) AS first_credit_time
+    FROM rcp_product_credit
+    WHERE tenant_id = 9
+    GROUP BY user_id, tenant_id
+) AS pc
+    ON pc.user_id = oa.user_id
+    AND pc.tenant_id = oa.tenant_id
 INNER JOIN order_apply AS hist
     ON hist.bvn_no = oa.bvn_no
     AND hist.tenant_id <> oa.tenant_id
-    AND hist.create_time < oa.create_time
+    AND hist.create_time < LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time)
 LEFT JOIN order_repay AS rep
     ON rep.user_id = hist.user_id
     AND rep.order_id = hist.id
-    AND rep.create_time < oa.create_time
+    AND rep.create_time < LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time)
 WHERE oa.tenant_id = 9
   AND oa.is_first = 1
   AND oa.loan_time IS NOT NULL

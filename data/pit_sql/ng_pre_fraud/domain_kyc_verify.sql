@@ -1,7 +1,7 @@
 -- D4: Pre-Credit KYC Submission, BVN Cross-Verification & Probe History
 SELECT
     oa.id AS order_id,
-    oa.create_time AS anchor_time,
+    LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time) AS anchor_time,
     ui.first_name AS kyc_first_name,
     ui.middle_name AS kyc_middle_name,
     ui.sur_name AS kyc_sur_name,
@@ -39,6 +39,17 @@ SELECT
     COALESCE(bvn_mod.max_modify_seq, 0) AS bvn_modify_max_seq,
     COALESCE(bvn_mod.distinct_bvn_cnt, 0) AS bvn_modify_distinct_bvn_cnt
 FROM order_apply AS oa
+LEFT JOIN (
+    SELECT
+        user_id,
+        tenant_id,
+        MIN(create_time) AS first_credit_time
+    FROM rcp_product_credit
+    WHERE tenant_id = 9
+    GROUP BY user_id, tenant_id
+) AS pc
+    ON pc.user_id = oa.user_id
+    AND pc.tenant_id = oa.tenant_id
 LEFT JOIN user_info AS ui
     ON ui.id = oa.user_id
     AND ui.tenant_id = oa.tenant_id
@@ -48,7 +59,7 @@ LEFT JOIN user_loan_info AS uli
         FROM user_loan_info AS uli2
         WHERE uli2.user_id = oa.user_id
           AND uli2.tenant_id = oa.tenant_id
-          AND uli2.create_time < oa.create_time
+          AND uli2.create_time < LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time)
         ORDER BY uli2.create_time DESC, uli2.id DESC
         LIMIT 1
     )
@@ -57,7 +68,7 @@ LEFT JOIN radar_bvn_info_v2 AS rbi
         SELECT rbi2.id
         FROM radar_bvn_info_v2 AS rbi2
         WHERE rbi2.bvn = oa.bvn_no
-          AND rbi2.create_time < oa.create_time
+          AND rbi2.create_time < LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time)
         ORDER BY rbi2.create_time DESC, rbi2.id DESC
         LIMIT 1
     )
@@ -68,10 +79,21 @@ LEFT JOIN (
         MAX(ubm.modify_seq) AS max_modify_seq,
         COUNT(DISTINCT ubm.bvn_no) AS distinct_bvn_cnt
     FROM order_apply AS oa_b
+    LEFT JOIN (
+        SELECT
+            user_id,
+            tenant_id,
+            MIN(create_time) AS first_credit_time
+        FROM rcp_product_credit
+        WHERE tenant_id = 9
+        GROUP BY user_id, tenant_id
+    ) AS pc_b
+        ON pc_b.user_id = oa_b.user_id
+        AND pc_b.tenant_id = oa_b.tenant_id
     INNER JOIN user_bvn_modify_info AS ubm
         ON ubm.user_id = oa_b.user_id
         AND ubm.tenant_id = oa_b.tenant_id
-        AND ubm.create_time < oa_b.create_time
+        AND ubm.create_time < LEAST(COALESCE(pc_b.first_credit_time, oa_b.create_time), oa_b.create_time)
     WHERE oa_b.tenant_id = 9
     GROUP BY oa_b.id
 ) AS bvn_mod

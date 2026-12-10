@@ -17,14 +17,14 @@ from harness.eval_scorecard import (
 from sc_modeling.cli import main as cli_main
 from sc_modeling.config import CardProfile, load_profile
 from sc_modeling.critic.critic_gate import run_critic_check
-from sc_modeling.critic.plot_diagnostics import generate_diagnostics
+from sc_modeling.critic.plot_diagnostics import compute_ordered_bin_rates, generate_diagnostics
 from sc_modeling.harness.trace_logger import read_cli_traces
-from sc_modeling.loop.model_loop import run_model_loop
+from sc_modeling.loop.model_loop import _parse_recipe, run_model_loop
 
 
 def test_generic_diagnostics_and_critic_gate_approve_and_reject(tmp_path: Path) -> None:
     rng = np.random.default_rng(707)
-    n = 420
+    n = 1200
     x1 = rng.normal(0.0, 1.0, size=n)
     x2 = rng.normal(0.0, 1.0, size=n)
     cat_os = rng.choice(["11", "12", "13"], size=n, p=[0.2, 0.5, 0.3])
@@ -83,6 +83,7 @@ woe_categorical_features:
             recipe_path=rec_path,
         )
         assert diag["champion_compared"] is False
+        assert diag["evaluation_mode"] == "out_of_sample_oof_mv"
         assert len(diag["plots"]) == 5
         assert diag["plots"][-1].endswith("05_decile_lift_roi.png")
         for p in diag["plots"]:
@@ -212,3 +213,96 @@ def test_cli_score_harness_and_critic_check_record_traces(
     events = read_cli_traces(trace_file)
     assert [e["command"] for e in events] == ["score-harness", "critic-check"]
     assert all(e["oot_accessed"] is False for e in events)
+
+
+def test_ordered_bin_rates_ascends_across_negatives_and_large_numbers() -> None:
+    rng = np.random.default_rng(909)
+    # Mix negative floats spanning -0.6..+0.3 (ASCII sort fails on "-0.01" vs "-0.59")
+    neg_x = rng.choice([-0.59, -0.35, -0.15, -0.05, -0.01, 0.08, 0.25], size=350)
+    y_neg = (neg_x > -0.10).astype(int)
+    bins_neg = compute_ordered_bin_rates(pd.Series(neg_x), pd.Series(y_neg), q=5)
+    assert len(bins_neg) >= 3
+    lefts_neg = [b["left"] for b in bins_neg]
+    assert lefts_neg == sorted(lefts_neg)
+
+    # Mix 4/5/6-digit ints (ASCII sort puts "(100000" before "(5000")
+    big_x = rng.uniform(5000.0, 200000.0, size=350)
+    y_big = (big_x < 50000.0).astype(int)
+    bins_big = compute_ordered_bin_rates(pd.Series(big_x), pd.Series(y_big), q=5)
+    assert len(bins_big) == 5
+    lefts_big = [b["left"] for b in bins_big]
+    assert lefts_big == sorted(lefts_big)
+    assert bins_big[-1]["right"] > 100000.0
+
+
+def test_critic_gate_blocks_in_sample_when_oos_preds_missing(tmp_path: Path) -> None:
+    rng = np.random.default_rng(910)
+    n = 300
+    x1 = rng.normal(0.0, 1.0, size=n)
+    x2 = rng.normal(0.0, 1.0, size=n)
+    prob = 1.0 / (1.0 + np.exp(-(0.8 * x1 - 0.6 * x2)))
+    df = pd.DataFrame(
+        {
+            "order_id": np.arange(1, n + 1),
+            "anchor_time": pd.date_range("2026-01-01", periods=n, freq="6h"),
+            "bvn_number": [f"403{i:08d}" for i in range(n)],
+            "f1": x1,
+            "f2": x2,
+            "label_bad": (rng.uniform(0.0, 1.0, size=n) < prob).astype(int),
+        }
+    )
+    ds_path = tmp_path / "insample_block.parquet"
+    df.to_parquet(ds_path, index=False)
+    prof = replace(load_profile("ng_pre_fraud"), card_id="pytest_oos_block")
+    vault_p = prof.project_root / "tmp" / "oot_vault" / f"{prof.card_id}_oot_indices.json"
+    try:
+        mres = run_model_loop(
+            profile=prof,
+            dataset_path=ds_path,
+            feature_cols=["f1", "f2"],
+            families=["lgbm_gam"],
+            write_ledger=False,
+            run_id="pytest_oos_block_loop",
+        )
+        # Copy model_meta.json into a clean subdir without oos_eval_preds.parquet
+        no_oos_dir = tmp_path / "no_oos_art"
+        no_oos_dir.mkdir(parents=True, exist_ok=True)
+        no_oos_meta = no_oos_dir / "model_meta.json"
+        no_oos_meta.write_text(Path(mres["artifacts"]["model_meta_path"]).read_text(encoding="utf-8"), encoding="utf-8")
+
+        pkt_block = run_critic_check(
+            profile=prof,
+            meta_path=no_oos_meta,
+            run_id="pytest_oos_block_check",
+            dataset_path=ds_path,
+            allow_in_sample=False,
+        )
+        assert pkt_block["passed"] is False
+        assert pkt_block["verdict"] == "REJECT"
+        assert pkt_block["evaluation_mode"] == "in_sample_warning"
+        assert any(flag.startswith("oos_evaluation_mode:") for flag in pkt_block["blocking_flags"])
+    finally:
+        if vault_p.exists():
+            vault_p.unlink()
+
+
+def test_recipe_separates_monotone_constraint_from_risk_direction(tmp_path: Path) -> None:
+    rec_path = tmp_path / "sep_rec.yaml"
+    rec_path.write_text(
+        """
+recipe_id: sep_test
+numeric_features:
+  - name: d3_credit_hour
+    cn_name: 授信小时
+    risk_direction: '-'
+    monotone_constraint: 0
+  - name: d4_req_loan_amount
+    cn_name: 申贷金额
+    risk_direction: '-'
+""".strip(),
+        encoding="utf-8",
+    )
+    df = pd.DataFrame({"d3_credit_hour": [1.0, 2.0], "d4_req_loan_amount": [10000.0, 20000.0]})
+    parsed = _parse_recipe(rec_path, None, list(df.columns), df)
+    assert parsed["features"] == ["d3_credit_hour", "d4_req_loan_amount"]
+    assert parsed["monotone_constraints"] == [0, -1]

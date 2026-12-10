@@ -144,7 +144,7 @@ def run_macro_e2e_benchmarks(work_dir: Path | None = None) -> dict[str, Any]:
     vault1 = p1.project_root / "tmp" / "oot_vault" / f"{p1.card_id}_oot_indices.json"
     try:
         rng1 = np.random.default_rng(1001)
-        n1 = 500
+        n1 = 1200
         x1 = rng1.normal(0.0, 1.0, size=n1)
         x2 = rng1.normal(0.0, 1.0, size=n1)
         x3 = rng1.normal(0.0, 1.0, size=n1)
@@ -203,7 +203,7 @@ def run_macro_e2e_benchmarks(work_dir: Path | None = None) -> dict[str, Any]:
     vault2 = p2.project_root / "tmp" / "oot_vault" / f"{p2.card_id}_oot_indices.json"
     try:
         rng2 = np.random.default_rng(2002)
-        n2 = 520
+        n2 = 1200
         half2 = int(n2 * 0.425)  # half of non-OOT 85%
         sx1 = rng2.normal(0.0, 1.0, size=n2)
         sx2 = rng2.normal(0.0, 1.0, size=n2)
@@ -259,7 +259,7 @@ def run_macro_e2e_benchmarks(work_dir: Path | None = None) -> dict[str, Any]:
     vault3 = p3.project_root / "tmp" / "oot_vault" / f"{p3.card_id}_oot_indices.json"
     try:
         rng3 = np.random.default_rng(3003)
-        n3 = 520
+        n3 = 1200
         u1 = rng3.normal(0.0, 1.0, size=n3)
         u2 = rng3.normal(0.0, 1.0, size=n3)
         cat_os = rng3.choice(["11", "12", "13", "14"], size=n3, p=[0.15, 0.35, 0.30, 0.20])

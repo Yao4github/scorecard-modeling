@@ -1,7 +1,7 @@
 -- D3: Pre-Credit App Install Attribution, Ad Channel & Registration Funnel
 SELECT
     oa.id AS order_id,
-    oa.create_time AS anchor_time,
+    LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time) AS anchor_time,
     uia.gad_source AS gad_source,
     uia.utm_source AS utm_source,
     uia.utm_medium AS utm_medium,
@@ -31,13 +31,24 @@ SELECT
     ui.source AS user_source,
     ui.inviter_user_id AS inviter_user_id
 FROM order_apply AS oa
+LEFT JOIN (
+    SELECT
+        user_id,
+        tenant_id,
+        MIN(create_time) AS first_credit_time
+    FROM rcp_product_credit
+    WHERE tenant_id = 9
+    GROUP BY user_id, tenant_id
+) AS pc
+    ON pc.user_id = oa.user_id
+    AND pc.tenant_id = oa.tenant_id
 LEFT JOIN user_install_attribution AS uia
     ON uia.id = (
         SELECT uia2.id
         FROM user_install_attribution AS uia2
         WHERE uia2.user_id = oa.user_id
           AND uia2.tenant_id = oa.tenant_id
-          AND uia2.create_time < oa.create_time
+          AND uia2.create_time < LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time)
         ORDER BY uia2.create_time DESC, uia2.id DESC
         LIMIT 1
     )

@@ -1,4 +1,4 @@
-"""Layer 3: Generic multimodal diagnostic plots & JSON summary for independent Critic review."""
+"""Layer 3: Generic out-of-sample multimodal diagnostic plots & summary JSON for Critic review."""
 
 from __future__ import annotations
 
@@ -30,6 +30,69 @@ from sc_modeling.loop.model_loop import (
     _prepare_non_oot_splits,
     _top_quantile_lift,
 )
+
+
+def _fmt_bound(v: float) -> str:
+    av = abs(v)
+    if av >= 10000:
+        return f"{v / 1000.0:.0f}k"
+    if av >= 100:
+        return f"{v:.0f}"
+    if av >= 10:
+        return f"{v:.1f}"
+    return f"{v:.2g}"
+
+
+def compute_ordered_bin_rates(
+    series: pd.Series,
+    y: pd.Series | np.ndarray,
+    q: int = 5,
+) -> list[dict[str, Any]]:
+    """Group feature values into strictly numerically ascending bins without ASCII str sorting."""
+    tmp = pd.DataFrame(
+        {
+            "x": pd.to_numeric(series, errors="coerce"),
+            "y": pd.to_numeric(pd.Series(y), errors="coerce"),
+        }
+    ).dropna()
+    if len(tmp) == 0:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    if tmp["x"].nunique() <= q:
+        grp = tmp.groupby("x", observed=False)["y"].agg(["count", "mean"]).sort_index()
+        for val, row in grp.iterrows():
+            fval = float(val)
+            cnt = int(row["count"])
+            rows.append(
+                {
+                    "label": f"{_fmt_bound(fval)}\n(n={cnt})",
+                    "left": fval,
+                    "right": fval,
+                    "n": cnt,
+                    "bad_rate": round(float(row["mean"]), 5),
+                }
+            )
+        return rows
+
+    binned = pd.qcut(tmp["x"], q=q, duplicates="drop")
+    grp = tmp.assign(bin=binned).groupby("bin", observed=False)["y"].agg(["count", "mean"])
+    ordered_pairs = sorted(grp.iterrows(), key=lambda kv: float(kv[0].left))
+    for idx, (iv, row) in enumerate(ordered_pairs):
+        left = float(iv.left)
+        right = float(iv.right)
+        cnt = int(row["count"])
+        brk_l = "[" if idx == 0 else "("
+        rows.append(
+            {
+                "label": f"{brk_l}{_fmt_bound(left)},{_fmt_bound(right)}]\n(n={cnt})",
+                "left": left,
+                "right": right,
+                "n": cnt,
+                "bad_rate": round(float(row["mean"]), 5),
+            }
+        )
+    return rows
 
 
 def _apply_frozen_woe_maps(
@@ -108,7 +171,6 @@ def _resolve_diagnostic_inputs(
                     work_df[col] = nga_df[col]
         feat_df = work_df[features].copy()
 
-    # Optional Champion comparison (never crash when profile/card has no matching Champion)
     p_champ: np.ndarray | None = None
     if profile.champion_meta_path.exists():
         champ_meta = json.loads(profile.champion_meta_path.read_text(encoding="utf-8"))
@@ -138,10 +200,17 @@ def generate_diagnostics(
     recipe_path: Path | None = None,
     eval_df: pd.DataFrame | None = None,
     feat_df: pd.DataFrame | None = None,
+    oos_eval_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Generate 5 PNG diagnostic figures in `./tmp/diagnostics/<run_id>/` and summary JSON."""
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    """Generate 5 PNG diagnostic figures in `./tmp/diagnostics/<run_id>/` and summary JSON.
+
+    Prioritizes strictly out-of-sample `oos_eval_preds.parquet` (OOF + Meta-Val) when present
+    to eliminate full-train in-sample evaluation optimism bias.
+    """
+    resolved_meta = Path(meta_path).resolve()
+    meta = json.loads(resolved_meta.read_text(encoding="utf-8"))
     features: list[str] = list(meta["features"])
+    monotone_constraints: list[int] = list(meta.get("monotone_constraints", [0] * len(features)))
     feature_meta: dict[str, Any] = meta.get("feature_meta", {})
     target_polarity = str(meta.get("target_polarity", profile.candidate_target_polarity))
     label_col = str(profile.schema_contract.get("label_col", "label_bad"))
@@ -149,48 +218,85 @@ def generate_diagnostics(
     base_score = float(scaling.get("base_score", 600.0))
     pdo = float(scaling.get("pdo", 50.0))
 
-    eval_resolved, feat_resolved, p_champ = _resolve_diagnostic_inputs(
-        df=df,
-        profile=profile,
-        meta=meta,
-        dataset_dir=dataset_dir,
-        recipe_path=recipe_path,
-        eval_df=eval_df,
-        feat_df=feat_df,
-    )
-    time_col = (
-        "anchor_time"
-        if "anchor_time" in eval_resolved.columns
-        else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
-    )
+    candidate_oos = Path(oos_eval_path).resolve() if oos_eval_path is not None else (resolved_meta.parent / "oos_eval_preds.parquet")
+    meta_val_metrics: dict[str, Any] | None = None
+    p_champ: np.ndarray | None = None
 
-    online_mod = load_online_predictor_module(profile.predictor_path)
-    pure_tree = online_mod.PurePythonTreePredictor(meta["tree_structure_dump"])
-
-    x_mat = feat_resolved[features].to_numpy(dtype=np.float64)
-    y_true = eval_resolved[label_col].to_numpy(dtype=np.int64)
-    p_bad = np.zeros(len(x_mat), dtype=np.float64)
-    scores = np.zeros(len(x_mat), dtype=np.float64)
-    abs_contribs = np.zeros(len(features), dtype=np.float64)
-
-    for i in range(len(x_mat)):
-        _, contribs, _ = pure_tree.predict_proba(x_mat[i])
-        abs_contribs += np.abs(contribs)
-        res = score_with_online_engine(
-            pure_tree=pure_tree,
-            feat_arr=x_mat[i],
-            feature_names=features,
-            feature_meta=feature_meta,
-            target_polarity=target_polarity,
-            base_score=base_score,
-            pdo=pdo,
+    if candidate_oos.exists():
+        evaluation_mode = "out_of_sample_oof_mv"
+        oos_df = pd.read_parquet(candidate_oos)
+        oos_df = oos_df.sort_values(["anchor_time", "order_id"], kind="mergesort").reset_index(drop=True)
+        eval_resolved = oos_df
+        feat_resolved = oos_df[features].copy()
+        time_col = "anchor_time"
+        y_true = oos_df["label_bad"].to_numpy(dtype=np.int64)
+        p_bad = oos_df["p_bad"].to_numpy(dtype=np.float64)
+        scores = oos_df["score"].to_numpy(dtype=np.float64)
+        abs_contribs = np.array(
+            [float(np.abs(oos_df[f"shap_{feat}"].to_numpy(dtype=np.float64)).sum()) for feat in features],
+            dtype=np.float64,
         )
-        p_bad[i] = res["risk_prob"]
-        scores[i] = res["total_score"]
+
+        mv_sub = oos_df[oos_df["split"] == "meta_val"]
+        if len(mv_sub) > 0:
+            mv_y = mv_sub["label_bad"].to_numpy(dtype=np.int64)
+            mv_p = mv_sub["p_bad"].to_numpy(dtype=np.float64)
+            mv_base = float(np.mean(mv_y))
+            mv_m = compute_metrics(mv_y, mv_p)
+            mv_brier = float(np.mean((mv_p - mv_y) ** 2))
+            meta_val_metrics = {
+                **mv_m,
+                "brier": round(mv_brier, 5),
+                "naive_brier": round(mv_base * (1.0 - mv_base), 5),
+                "ece": _compute_ece(mv_y, mv_p),
+                "top5_lift": _top_quantile_lift(mv_y, mv_p, 5.0),
+                "top10_lift": _top_quantile_lift(mv_y, mv_p, 10.0),
+            }
+    else:
+        evaluation_mode = "in_sample_warning"
+        eval_resolved, feat_resolved, p_champ = _resolve_diagnostic_inputs(
+            df=df,
+            profile=profile,
+            meta=meta,
+            dataset_dir=dataset_dir,
+            recipe_path=recipe_path,
+            eval_df=eval_df,
+            feat_df=feat_df,
+        )
+        time_col = (
+            "anchor_time"
+            if "anchor_time" in eval_resolved.columns
+            else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
+        )
+
+        online_mod = load_online_predictor_module(profile.predictor_path)
+        pure_tree = online_mod.PurePythonTreePredictor(meta["tree_structure_dump"])
+
+        x_mat = feat_resolved[features].to_numpy(dtype=np.float64)
+        y_true = eval_resolved[label_col].to_numpy(dtype=np.int64)
+        p_bad = np.zeros(len(x_mat), dtype=np.float64)
+        scores = np.zeros(len(x_mat), dtype=np.float64)
+        abs_contribs = np.zeros(len(features), dtype=np.float64)
+
+        for i in range(len(x_mat)):
+            _, contribs, _ = pure_tree.predict_proba(x_mat[i])
+            abs_contribs += np.abs(contribs)
+            res = score_with_online_engine(
+                pure_tree=pure_tree,
+                feat_arr=x_mat[i],
+                feature_names=features,
+                feature_meta=feature_meta,
+                target_polarity=target_polarity,
+                base_score=base_score,
+                pdo=pdo,
+            )
+            p_bad[i] = res["risk_prob"]
+            scores[i] = res["total_score"]
 
     out_dir = profile.project_root / "tmp" / "diagnostics" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     champion_compared = p_champ is not None
+    mode_tag = "OOS OOF+MV" if evaluation_mode == "out_of_sample_oof_mv" else "IN-SAMPLE WARN"
 
     # 1. Monthly KS / AUC / Bad Rate
     monthly_df = pd.DataFrame(
@@ -221,7 +327,7 @@ def generate_diagnostics(
     if p_champ is not None:
         ax1.plot(months, champ_ks, marker="s", linestyle="--", label="Champion KS")
     ax1.set_ylabel("KS / AUC")
-    ax1.set_title("Monthly KS & AUC Stability vs Bad Rate")
+    ax1.set_title(f"Monthly KS & AUC Stability vs Bad Rate [{mode_tag}]")
     ax1.tick_params(axis="x", rotation=30)
     ax2 = ax1.twinx()
     ax2.bar(months, bad_rates, alpha=0.2, color="gray", label="Bad Rate")
@@ -239,34 +345,35 @@ def generate_diagnostics(
     top_names = [features[idx] for idx in order_idx][::-1]
     top_vals = [float(contrib_shares[idx]) for idx in order_idx][::-1]
     max_share = float(np.max(contrib_shares)) if len(contrib_shares) else 0.0
+    top2_share = float(np.sum(np.sort(contrib_shares)[-2:])) if len(contrib_shares) >= 2 else max_share
 
     fig, ax = plt.subplots(figsize=(8, 5.5))
     ax.barh(top_names, top_vals)
     ax.set_xlabel("Share of Mean |TreeSHAP Contribution|")
-    ax.set_title(f"Top Feature Contribution Share (Max={max_share:.1%})")
+    ax.set_title(f"Top Feature Contribution Share (Max={max_share:.1%}, Top2={top2_share:.1%}) [{mode_tag}]")
     fig.tight_layout()
     p2 = out_dir / "02_feature_contrib_top20.png"
     fig.savefig(p2, dpi=120)
     plt.close(fig)
 
-    # 3. Top-6 Feature Bin Bad Rate Monotonicity
+    # 3. Top-6 Feature Bin Bad Rate Monotonicity (numerically ascending ordered bins)
     top6_idx = np.argsort(contrib_shares)[::-1][:6]
-    fig, axes = plt.subplots(2, 3, figsize=(11, 6))
+    fig, axes = plt.subplots(2, 3, figsize=(12.5, 7.0))
     for ax, idx in zip(axes.flat, top6_idx, strict=False):
         fname = features[idx]
-        tmp = pd.DataFrame({"x": feat_resolved[fname], "y": y_true}).dropna()
-        if len(tmp) == 0:
-            ax.set_title(f"{fname} (empty)", fontsize=9)
+        mono = monotone_constraints[idx] if idx < len(monotone_constraints) else 0
+        mono_tag = f"{mono:+d}" if mono != 0 else "0"
+        bins_info = compute_ordered_bin_rates(feat_resolved[fname], y_true, q=5)
+        if not bins_info:
+            ax.set_title(f"{fname} [mono={mono_tag}] (empty)", fontsize=9)
             continue
-        if tmp["x"].nunique() > 5:
-            tmp["bin"] = pd.qcut(tmp["x"], q=5, duplicates="drop").astype(str)
-            grp = tmp.groupby("bin", observed=False)["y"].mean()
-        else:
-            grp = tmp.groupby("x", observed=False)["y"].mean()
-        ax.plot(range(len(grp)), grp.values, marker="o")
-        ax.set_title(fname, fontsize=9)
+        xs = range(len(bins_info))
+        ax.plot(xs, [b["bad_rate"] for b in bins_info], marker="o")
+        ax.set_xticks(list(xs))
+        ax.set_xticklabels([b["label"] for b in bins_info], fontsize=7, rotation=15)
+        ax.set_title(f"{fname} [mono={mono_tag}]", fontsize=9)
         ax.set_ylabel("Bad Rate")
-    fig.suptitle("Top-6 Feature Bin Bad Rate Trend")
+    fig.suptitle(f"Top-6 Feature Ordered-Bin Bad Rate Trend [{mode_tag}]")
     fig.tight_layout()
     p3 = out_dir / "03_bin_monotonicity.png"
     fig.savefig(p3, dpi=120)
@@ -276,7 +383,7 @@ def generate_diagnostics(
     fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(10, 4))
     ax_l.hist(scores[y_true == 0], bins=25, alpha=0.6, label="Good (y=0)", density=True)
     ax_l.hist(scores[y_true == 1], bins=25, alpha=0.6, label="Bad (y=1)", density=True)
-    ax_l.set_title(f"PDO Score Distribution ({int(base_score)}/{int(pdo)})")
+    ax_l.set_title(f"PDO Score Distribution ({int(base_score)}/{int(pdo)}) [{mode_tag}]")
     ax_l.set_xlabel("Score")
     ax_l.legend()
 
@@ -286,7 +393,7 @@ def generate_diagnostics(
     cal_grp = cal_df.groupby("bin", observed=False).agg(pred=("p", "mean"), actual=("y", "mean"))
     ax_r.plot([0, 1], [0, 1], linestyle="--", color="gray")
     ax_r.plot(cal_grp["pred"], cal_grp["actual"], marker="o")
-    ax_r.set_title("Reliability Calibration Curve")
+    ax_r.set_title(f"Reliability Calibration Curve [{mode_tag}]")
     ax_r.set_xlabel("Predicted P(bad)")
     ax_r.set_ylabel("Observed Bad Rate")
     fig.tight_layout()
@@ -312,7 +419,7 @@ def generate_diagnostics(
         ax.set_yticklabels(pivot.index)
         ax.set_xlabel("Challenger Risk Band")
         ax.set_ylabel("Champion Risk Band")
-        ax.set_title("Swap-Set Observed Bad Rate Matrix")
+        ax.set_title(f"Swap-Set Observed Bad Rate Matrix [{mode_tag}]")
         fig.colorbar(im, ax=ax)
         fig.tight_layout()
         p5 = out_dir / "05_swap_set_matrix.png"
@@ -337,7 +444,7 @@ def generate_diagnostics(
         fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(10.5, 4.2))
         ax_l.bar([f"D{int(d) + 1}" for d in dec_lift.index], dec_lift.values)
         ax_l.axhline(1.0, linestyle="--", color="gray")
-        ax_l.set_title("Risk Decile Lift vs Base Rate")
+        ax_l.set_title(f"Risk Decile Lift vs Base Rate [{mode_tag}]")
         ax_l.set_ylabel("Lift (x)")
 
         ax_r.plot(cut_pcts, rej_rates, marker="o", label="Rejected Bad Rate (%)")
@@ -345,7 +452,7 @@ def generate_diagnostics(
         ax_r.axhline(base_rate * 100.0, linestyle="--", color="gray", label="Base Bad Rate (%)")
         ax_r.set_xlabel("Top-K% High-Risk Cutoff (%)")
         ax_r.set_ylabel("Bad Rate (%)")
-        ax_r.set_title("Cutoff Reject vs Safe Portfolio Bad Rate")
+        ax_r.set_title(f"Cutoff Reject vs Safe Portfolio [{mode_tag}]")
         ax_r.legend(fontsize=8)
         fig.tight_layout()
         p5 = out_dir / "05_decile_lift_roi.png"
@@ -358,16 +465,22 @@ def generate_diagnostics(
     top5_lift = _top_quantile_lift(y_true, p_bad, 5.0)
     top10_lift = _top_quantile_lift(y_true, p_bad, 10.0)
     spearman_val = _decile_spearman(y_true, p_bad)
+    overall_brier = float(np.mean((p_bad - y_true) ** 2)) if len(y_true) else 0.0
+    overall_base = float(np.mean(y_true)) if len(y_true) else 0.0
 
     summary = {
         "run_id": run_id,
         "card_id": profile.card_id,
+        "evaluation_mode": evaluation_mode,
         "output_dir": str(out_dir),
         "plots": [str(p1), str(p2), str(p3), str(p4), str(p5)],
         "champion_compared": champion_compared,
         "max_single_feature_contrib_share": round(max_share, 4),
+        "top2_feature_contrib_share": round(top2_share, 4),
         "leakage_alert": max_share > 0.40,
         "ece": ece_val,
+        "brier": round(overall_brier, 5),
+        "naive_brier": round(overall_base * (1.0 - overall_base), 5),
         "top5_lift": top5_lift,
         "top10_lift": top10_lift,
         "decile_spearman": spearman_val,
@@ -376,6 +489,7 @@ def generate_diagnostics(
         "monthly_auc": {m: round(a, 4) for m, a in zip(months, cand_auc, strict=True)},
         "monthly_counts": {m: int(c) for m, c in zip(months, m_counts, strict=True)},
         "eval_metrics_challenger": compute_metrics(y_true, p_bad),
+        "meta_val_metrics": meta_val_metrics,
         "eval_metrics_champion": compute_metrics(y_true, p_champ) if p_champ is not None else None,
     }
     summary_path = out_dir / "diagnostics_summary.json"

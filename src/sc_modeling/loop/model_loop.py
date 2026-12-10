@@ -34,7 +34,11 @@ from sc_modeling.gates.keep_drop_oracle import (
     compute_ks,
 )
 from sc_modeling.gates.leakage_sentinel import run_fit_transform_sentinel
-from sc_modeling.gates.parity_gate import verify_model_parity
+from sc_modeling.gates.parity_gate import (
+    load_online_predictor_module,
+    score_with_online_engine,
+    verify_model_parity,
+)
 from sc_modeling.miners.multidomain_assembler import load_multidomain_bundle
 
 ALL_MODEL_FAMILIES: tuple[str, ...] = (
@@ -134,21 +138,20 @@ class LoopFoldWoEEncoder:
 
 
 def _compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
+    """Compute equal-frequency Adaptive ECE matching Figure 4 reliability bins."""
     y = np.asarray(y_true, dtype=np.float64)
     p = np.asarray(y_prob, dtype=np.float64)
     if len(y) == 0:
         return 0.0
-    edges = np.linspace(0.0, 1.0, n_bins + 1)
-    ece = 0.0
-    n = float(len(y))
-    for i in range(n_bins):
-        if i == n_bins - 1:
-            mask = (p >= edges[i]) & (p <= edges[i + 1])
-        else:
-            mask = (p >= edges[i]) & (p < edges[i + 1])
-        if mask.any():
-            ece += (float(mask.sum()) / n) * abs(float(y[mask].mean()) - float(p[mask].mean()))
-    return round(float(ece), 5)
+    q = min(int(n_bins), max(1, len(y) // 20))
+    if q <= 1:
+        return round(float(abs(np.mean(y) - np.mean(p))), 5)
+    ranks = pd.Series(p).rank(method="first")
+    bins = pd.qcut(ranks, q=q, labels=False, duplicates="drop")
+    df_b = pd.DataFrame({"b": bins, "y": y, "p": p})
+    grp = df_b.groupby("b", observed=False).agg(n=("y", "size"), actual=("y", "mean"), pred=("p", "mean"))
+    ece = float(np.sum((grp["n"] / float(len(y))) * np.abs(grp["actual"] - grp["pred"])))
+    return round(ece, 5)
 
 
 def _decile_spearman(y_true: np.ndarray, y_prob: np.ndarray) -> float:
@@ -219,7 +222,10 @@ def _parse_recipe(
                 ordered_features.append(fname)
                 if item.get("cn_name"):
                     cn_names[fname] = str(item["cn_name"])
-                monotone_map[fname] = _parse_risk_direction(item.get("risk_direction"))
+                if item.get("monotone_constraint") is not None:
+                    monotone_map[fname] = _parse_risk_direction(item.get("monotone_constraint"))
+                else:
+                    monotone_map[fname] = _parse_risk_direction(item.get("risk_direction"))
             else:
                 fname = str(item)
                 ordered_features.append(fname)
@@ -240,7 +246,10 @@ def _parse_recipe(
                 ordered_features.append(fname)
                 if item.get("cn_name"):
                     cn_names[fname] = str(item["cn_name"])
-                monotone_map[fname] = _parse_risk_direction(item.get("risk_direction", "+"))
+                if item.get("monotone_constraint") is not None:
+                    monotone_map[fname] = _parse_risk_direction(item.get("monotone_constraint"))
+                else:
+                    monotone_map[fname] = _parse_risk_direction(item.get("risk_direction", "+"))
 
     if feature_cols:
         ordered_features = list(feature_cols)
@@ -604,9 +613,18 @@ def _summarize_family(
     y_oof = np.concatenate(fold_y)
     mv_auc = _safe_auc(mv_y, mv_prob)
     mv_ks = float(compute_ks(mv_y, mv_prob))
+    mv_ece = _compute_ece(mv_y, mv_prob)
+    mv_top5 = _top_quantile_lift(mv_y, mv_prob, 5.0)
+    mv_base = float(np.mean(mv_y)) if len(mv_y) else 0.0
     score_psi = float(compute_psi(pd.Series(p_oof), pd.Series(mv_prob))) if len(p_oof) >= 10 and len(mv_prob) >= 10 else 0.0
     cv_auc = float(np.mean(f_auc))
-    composite = 0.5 * cv_auc + 0.5 * mv_auc - 0.05 * max(0.0, score_psi - 0.10)
+    composite = (
+        0.45 * cv_auc
+        + 0.45 * mv_auc
+        + 0.05 * min(mv_top5, 2.0) / 2.0
+        - 0.10 * mv_ece
+        - 0.05 * max(0.0, score_psi - 0.10)
+    )
     return {
         "fold_ks": [round(v, 5) for v in f_ks],
         "fold_auc": [round(v, 5) for v in f_auc],
@@ -620,12 +638,94 @@ def _summarize_family(
         "mv_ks": round(mv_ks, 5),
         "mv_auc": round(mv_auc, 5),
         "mv_brier": round(float(brier_score_loss(mv_y, mv_prob)), 5),
-        "mv_ece": _compute_ece(mv_y, mv_prob),
-        "mv_top5_lift": _top_quantile_lift(mv_y, mv_prob, 5.0),
+        "mv_naive_brier": round(mv_base * (1.0 - mv_base), 5),
+        "mv_ece": mv_ece,
+        "mv_top5_lift": mv_top5,
         "mv_top10_lift": _top_quantile_lift(mv_y, mv_prob, 10.0),
         "score_psi_oof_vs_mv": round(score_psi, 4),
         "composite_rank_score": round(composite, 5),
     }
+
+
+def _export_oos_eval_preds(
+    art_dir: Path,
+    profile: CardProfile,
+    splits: TimeSplitBundle,
+    features: list[str],
+    woe_specs: list[dict[str, Any]],
+    label_col: str,
+    fold_clfs: list[lgb.LGBMClassifier],
+    clf_mv: lgb.LGBMClassifier,
+    cn_names: dict[str, str],
+) -> Path:
+    """Export strictly out-of-sample OOF + Meta-Val predictions, scores, and TreeSHAP values."""
+    online_mod = load_online_predictor_module(profile.predictor_path)
+    feature_meta = {col: {"name_cn": cn_names.get(col, col)} for col in features}
+    scaling = profile.score_scaling
+    base_score = float(scaling.get("base_score", 600.0))
+    pdo = float(scaling.get("pdo", 50.0))
+    polarity = profile.candidate_target_polarity
+    time_col = "anchor_time"
+
+    chunks: list[pd.DataFrame] = []
+
+    def _score_slice(
+        raw_df: pd.DataFrame,
+        x_df: pd.DataFrame,
+        clf: lgb.LGBMClassifier,
+        split_name: str,
+        fold_idx: int,
+    ) -> pd.DataFrame:
+        pure_tree = online_mod.PurePythonTreePredictor(clf.booster_.dump_model())
+        x_mat = x_df[features].to_numpy(dtype=np.float64)
+        n_rows = len(x_mat)
+        probs = np.zeros(n_rows, dtype=np.float64)
+        scores = np.zeros(n_rows, dtype=np.float64)
+        shap_mat = np.zeros((n_rows, len(features)), dtype=np.float64)
+        for i in range(n_rows):
+            _, contribs, _ = pure_tree.predict_proba(x_mat[i])
+            shap_mat[i, :] = contribs
+            res = score_with_online_engine(
+                pure_tree=pure_tree,
+                feat_arr=x_mat[i],
+                feature_names=features,
+                feature_meta=feature_meta,
+                target_polarity=polarity,
+                base_score=base_score,
+                pdo=pdo,
+            )
+            probs[i] = res["risk_prob"]
+            scores[i] = res["total_score"]
+
+        out = pd.DataFrame(
+            {
+                "order_id": raw_df["order_id"].to_numpy() if "order_id" in raw_df.columns else np.arange(n_rows),
+                "anchor_time": pd.to_datetime(raw_df[time_col]).to_numpy(),
+                "label_bad": raw_df[label_col].to_numpy(dtype=np.int64),
+                "split": split_name,
+                "fold_idx": int(fold_idx),
+                "p_bad": probs,
+                "score": scores,
+            }
+        )
+        for j, feat in enumerate(features):
+            out[feat] = x_mat[:, j]
+            out[f"shap_{feat}"] = shap_mat[:, j]
+        return out
+
+    for f_idx, ((tr_f, va_f), clf_f) in enumerate(zip(splits.folds, fold_clfs, strict=True)):
+        y_tr_f = tr_f[label_col].to_numpy(dtype=np.int64)
+        _, x_va_f, _ = _build_fold_matrices(tr_f, va_f, y_tr_f, features, woe_specs)
+        chunks.append(_score_slice(va_f, x_va_f, clf_f, "oof", f_idx))
+
+    y_dev_full = splits.dev_df[label_col].to_numpy(dtype=np.int64)
+    _, x_mv_m, _ = _build_fold_matrices(splits.dev_df, splits.meta_val_df, y_dev_full, features, woe_specs)
+    chunks.append(_score_slice(splits.meta_val_df, x_mv_m, clf_mv, "meta_val", -1))
+
+    oos_df = pd.concat(chunks, ignore_index=True)
+    oos_path = art_dir / "oos_eval_preds.parquet"
+    oos_df.to_parquet(oos_path, index=False)
+    return oos_path
 
 
 def _build_loop_model_meta(
@@ -760,6 +860,7 @@ def run_model_loop(
 
     family_results: dict[str, dict[str, Any]] = {}
     lgbm_fold_preds: dict[str, tuple[list[np.ndarray], np.ndarray]] = {}
+    lgbm_models: dict[str, tuple[list[lgb.LGBMClassifier], lgb.LGBMClassifier]] = {}
     lr_fold_preds: tuple[list[np.ndarray], np.ndarray] | None = None
     fold_y_list = [va[label_col].to_numpy(dtype=np.int64) for _, va in splits.folds]
 
@@ -767,6 +868,7 @@ def run_model_loop(
         if fam not in req_families:
             continue
         f_probs: list[np.ndarray] = []
+        f_clfs: list[lgb.LGBMClassifier] = []
         for tr_f, va_f in splits.folds:
             y_tr = tr_f[label_col].to_numpy(dtype=np.int64)
             x_tr, x_va, _ = _build_fold_matrices(tr_f, va_f, y_tr, features, woe_specs)
@@ -774,6 +876,7 @@ def run_model_loop(
             clf = lgb.LGBMClassifier(**params)
             clf.fit(x_tr, y_tr)
             f_probs.append(clf.predict_proba(x_va)[:, 1])
+            f_clfs.append(clf)
 
         x_dev_m, x_mv_m, _ = _build_fold_matrices(splits.dev_df, splits.meta_val_df, y_dev_full, features, woe_specs)
         params_mv = _lgb_params_for_family(fam, len(x_dev_m), monotone_constraints)
@@ -781,6 +884,7 @@ def run_model_loop(
         clf_mv.fit(x_dev_m, y_dev_full)
         mv_prob = clf_mv.predict_proba(x_mv_m)[:, 1]
         lgbm_fold_preds[fam] = (f_probs, mv_prob)
+        lgbm_models[fam] = (f_clfs, clf_mv)
         family_results[fam] = _summarize_family(f_probs, fold_y_list, mv_prob, y_meta)
 
     if "woe_lr" in req_families or "blend" in req_families:
@@ -859,12 +963,25 @@ def run_model_loop(
 
     art_dir = profile.project_root / "tmp" / "artifacts" / run_id
     art_dir.mkdir(parents=True, exist_ok=True)
+    champ_fold_clfs, champ_clf_mv = lgbm_models[best_lgbm_fam]
+    oos_eval_path = _export_oos_eval_preds(
+        art_dir=art_dir,
+        profile=profile,
+        splits=splits,
+        features=features,
+        woe_specs=woe_specs,
+        label_col=label_col,
+        fold_clfs=champ_fold_clfs,
+        clf_mv=champ_clf_mv,
+        cn_names=cn_names,
+    )
     version = f"{profile.card_id}_{best_lgbm_fam}_{run_id}"
     train_summary = {
         "train_full_n": int(len(dev_plus_meta)),
         "dev_n": int(len(splits.dev_df)),
         "meta_val_n": int(len(splits.meta_val_df)),
         "oot_locked_n": int(oot_locked_count),
+        "oos_eval_path": str(oos_eval_path),
         "champion_metrics": family_results[best_lgbm_fam],
     }
     meta_dict = _build_loop_model_meta(
@@ -953,6 +1070,7 @@ def run_model_loop(
             "model_meta_path": str(meta_path),
             "lr_model_meta_path": str(lr_meta_path) if lr_meta_path else None,
             "golden_path": str(golden_path),
+            "oos_eval_path": str(oos_eval_path),
             "oot_vault_path": str(splits.oot_vault_path),
         },
     }
