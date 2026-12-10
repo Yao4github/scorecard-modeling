@@ -35,21 +35,47 @@ class ParityResult:
 
 
 def load_online_predictor_module(predictor_path: Path) -> ModuleType:
-    """Dynamically load `scorecard-ng/app/algorithm/risk_score_predictor.py` in read-only mode."""
+    """以只读方式动态加载 `scorecard-ng/app/algorithm/risk_score_predictor.py` 推理模块。
+
+    设计说明：
+    1. 仅在缓存模块已完整具备 `PurePythonTreePredictor` 时复用，防止半初始化残留；
+    2. 当离线建模环境未安装在线层 `sqlmodel` 时，在 `exec_module` 期间临时注入最小
+       兼容 stub，并在 `finally` 中还原 `sys.modules["sqlmodel"]`，避免污染全局状态；
+    3. 若模块加载中途抛错，立即清理 `sys.modules[module_name]`。
+    """
     resolved = predictor_path.resolve()
     if not resolved.exists():
         raise FileNotFoundError(f"Online predictor source not found: {resolved}")
 
     module_name = "_sc_ng_online_predictor"
-    if module_name in sys.modules:
-        return sys.modules[module_name]
+    cached = sys.modules.get(module_name)
+    if cached is not None and hasattr(cached, "PurePythonTreePredictor"):
+        return cached
 
     spec = importlib.util.spec_from_file_location(module_name, str(resolved))
     if spec is None or spec.loader is None:
         raise ImportError(f"Failed to create module spec for {resolved}")
     mod = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = mod
-    spec.loader.exec_module(mod)
+
+    # Step 1: 检测离线环境是否具备 sqlmodel；缺失时注入仅满足顶层 import 的最小 stub
+    injected_sqlmodel = False
+    prev_sqlmodel = sys.modules.get("sqlmodel")
+    if prev_sqlmodel is None and importlib.util.find_spec("sqlmodel") is None:
+        sqlmodel_stub = ModuleType("sqlmodel")
+        sqlmodel_stub.text = lambda s: s  # type: ignore[attr-defined]
+        sys.modules["sqlmodel"] = sqlmodel_stub
+        injected_sqlmodel = True
+
+    # Step 2: 执行模块加载并在异常时清理半成品缓存，确保跨用例幂等
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(module_name, None)
+        raise
+    finally:
+        if injected_sqlmodel:
+            sys.modules.pop("sqlmodel", None)
     return mod
 
 

@@ -1,0 +1,48 @@
+---
+name: scorecard-monitor-critic
+description: >-
+  Use when `sc-model monitor-daily` or `sc-model monitor-vintage` exits with YELLOW (1)
+  or RED (2) to run `sc-model monitor-diagnose`, review the 4 monitoring plots in an
+  isolated read-only subagent, and classify root cause into ENGINEERING_INCIDENT,
+  TRAFFIC_MIX_SHIFT, or MODEL_DECAY.
+---
+
+# Monitoring Loop 独立 Critic 诊断与分流协议
+
+本技能规范 `scorecard-modeling` 投产监控第 3 环（Monitoring Loop）触发 `YELLOW (1)` 或 `RED (2)` 后的自动化诊断与人工审批边界，严防用盲目重训掩盖线上工程故障，且严禁 Agent 自动修改线上分流与阈值。
+
+---
+
+## 1. 触发时机与前置诊断
+1. 每日巡检（`uv run sc-model monitor-daily`）或成熟样本评估（`uv run sc-model monitor-vintage`）返回退出码 `0`（`GREEN`）时：**仅追加账本 `runs/<scoped_card_id>_monitor_ledger.jsonl`，静默结束**；若 `monitor-vintage` 返回 `PROMOTE_TO_CANARY_20*`，呈报 `canary_action_patch` 待人工确认生效。
+2. 当返回退出码 **`1`（`YELLOW`）或 `2`（`RED`）** 时，立即执行诊断图与 Critic 包生成：
+   ```bash
+   uv run sc-model monitor-diagnose --profile <card> --version <version> --run-id <run_id>
+   ```
+
+---
+
+## 2. 独立只读子代理审图（上下文隔离）
+1. **禁止在主会话直接用 `read_file` 打开 4 张监控 PNG 诊断图**；
+2. 宿主 Agent 必须通过 `invoke_subagent` 启动只读子代理（如 `research`），仅传入：
+   - `monitor_critic_packet.json` 路径；
+   - `visual_review_checklist` 中的 4 张 PNG 路径；
+   - 当前卡种 Profile 业务背景（如 `ng_a_credit`, 租户 `9`, `credit_granting`）。
+3. **4 张图核查要点**：
+   - 图 1（`01_score_psi_trend.png`）：核对 `Score PSI` 是否呈渐进式爬坡还是阶跃突刺，以及 `rcp_risk_score_shadow_log` 写入覆盖率是否掉崖；
+   - 图 2（`02_feature_drift_csi_shap.png`）：核对漂移是否集中于个别征信附表衍生字段（暗示上游 ETL 断流或取数口径变化），还是全特征同步分布迁移；
+   - 图 3（`03_vintage_monotonicity_swap.png`）：核对主模型与影子模型 5 分箱坏账率单调性是否反转，以及 `Swap-Out` 坏账率是否高于 `Swap-In`；
+   - 图 4（`04_channel_slice_heterogeneity.png`）：核对是否由单个 `user_install_attribution.gad_source` 买量渠道坏账飙升拉低大盘，还是各渠道一致老化。
+
+---
+
+## 3. 根因三分类判决与处置红线
+独立子代理仅输出 **纯文本结构化判决**（不返回图片）：
+- `ROOT_CAUSE_VERDICT`: `ENGINEERING_INCIDENT` / `TRAFFIC_MIX_SHIFT` / `MODEL_DECAY`
+- `PLOT_FINDINGS`: 4 张图逐图一句话事实核查
+- `RECOMMENDED_ACTION`:
+  - **`ENGINEERING_INCIDENT`**（Parity 偏差、Shadow 覆盖率 `< 95%`、常数/空值输出、延迟飙升）：**`allow_retrain = false`**，立即输出排障清单核查 `scorecard-ng` ETL 与 `rcp_risk_score_shadow_log` 写库；
+  - **`TRAFFIC_MIX_SHIFT`**（单一渠道占比/坏账突刺而主渠道稳定）：**`allow_retrain = false`**，提交运营/策略侧排查对应 `gad_source` 投放渠道或调整准入规则；
+  - **`MODEL_DECAY`**（全渠道一致区分度衰减或持续 `Score PSI >= 0.25`）：**`allow_retrain = true`**，附上 `retrain_brief.json` 路径，**经人工审批确认后**方可执行 `extract --env prod` → `auto-fe` → `model-loop`。
+
+> **绝对红线**：任何监控结论与 Critic 判决均**严禁自动修改** `scorecard-ng` 环境变量、`TRAFFIC_EXPERIMENT_CONFIG` 或 Nacos 阈值配置；只允许输出配置补丁与重训提案待人工拍板。

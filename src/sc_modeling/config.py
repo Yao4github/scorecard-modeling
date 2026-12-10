@@ -191,6 +191,11 @@ class CardProfile:
     def stop_conditions(self) -> dict[str, Any]:
         return dict(self.raw["stop_conditions"])
 
+    @property
+    def monitor_config(self) -> dict[str, Any]:
+        """返回卡片监控配置块（含表路由、T+1 巡检与 Vintage 放量阈值）。"""
+        return dict(self.raw.get("monitor", {}))
+
 
 def load_profile(
     profile_name: str,

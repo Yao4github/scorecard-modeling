@@ -18,6 +18,7 @@ from sc_modeling.gates.keep_drop_oracle import compute_metrics, score_champion_m
 from sc_modeling.gates.parity_gate import load_online_predictor_module, verify_model_parity
 from sc_modeling.harness.trace_logger import check_release_trace_gate
 from sc_modeling.loop.auto_fe_loop import _build_baseline_matrix, _load_domain_frames
+from sc_modeling.monitor.baseline import build_monitor_baseline
 from sc_modeling.primitives.recipe_engine import execute_recipe, load_recipe
 from sc_modeling.release.bundle_exporter import export_production_bundle
 
@@ -189,6 +190,26 @@ def release_on_locked_oot(
     )
     report.update(bundle_info)
     report["parity_passed"] = bool(parity.passed and bundle_info["online_transforms_parity"]["passed"])
+
+    # 自动冻结并导出 monitor_baseline.json 供后续 T+1 / Vintage 监控同口径对比
+    baseline_res = build_monitor_baseline(
+        profile=profile,
+        version=version,
+        meta_path=release_dir / "model_meta.json",
+        x_ref=x_oot,
+        p_ref=p_oot,
+        y_ref=y_oot,
+        release_dir=release_dir,
+        oot_summary={
+            "oot_count": len(oot_df),
+            "challenger": oot_metrics_cand,
+            "champion": oot_metrics_champ,
+            "ks_lift_vs_champion": report["oot_ks_lift_vs_champion"],
+            "swap_set": report["swap_set"],
+        },
+    )
+    report["monitor_baseline_path"] = baseline_res["baseline_path"]
+
     (release_dir / "release_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -196,7 +217,7 @@ def release_on_locked_oot(
 
     if publish_dir is not None:
         publish_dir.mkdir(parents=True, exist_ok=True)
-        for fname in ("model_meta.json", "parity_golden.json", "release_report.json"):
+        for fname in ("model_meta.json", "parity_golden.json", "release_report.json", "monitor_baseline.json"):
             shutil.copy2(release_dir / fname, publish_dir / fname)
 
     return report
@@ -343,6 +364,24 @@ def release_multidomain_on_locked_oot(
         publish_dir=publish_dir,
     )
 
+    # 自动冻结并导出 monitor_baseline.json 供后续 T+1 / Vintage 监控同口径对比
+    baseline_res = build_monitor_baseline(
+        profile=profile,
+        version=version,
+        meta_path=release_dir / "model_meta.json",
+        x_ref=x_oot,
+        p_ref=p_oot,
+        y_ref=y_oot,
+        release_dir=release_dir,
+        oot_summary={
+            "oot_count": len(oot_spine),
+            "challenger": oot_metrics_cand,
+            "champion": champ_metrics,
+            "ks_lift_vs_champion": ks_lift,
+            "swap_set": swap_set,
+        },
+    )
+
     report = {
         "version": version,
         "card_id": profile.card_id,
@@ -359,6 +398,7 @@ def release_multidomain_on_locked_oot(
         "parity_details": parity.to_dict(),
         "trace_gate": trace_gate,
         "release_dir": str(release_dir),
+        "monitor_baseline_path": baseline_res["baseline_path"],
         **bundle_info,
     }
     (release_dir / "release_report.json").write_text(
@@ -367,7 +407,7 @@ def release_multidomain_on_locked_oot(
     )
     if publish_dir is not None:
         publish_dir.mkdir(parents=True, exist_ok=True)
-        for fname in ("model_meta.json", "parity_golden.json", "release_report.json"):
+        for fname in ("model_meta.json", "parity_golden.json", "release_report.json", "monitor_baseline.json"):
             shutil.copy2(release_dir / fname, publish_dir / fname)
 
     return report

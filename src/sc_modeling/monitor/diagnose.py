@@ -1,0 +1,402 @@
+"""Monitoring Critic 多模态诊断绘图与根因分流模块。
+
+职责边界：
+1. 在 `monitor-daily` / `monitor-vintage` 触发 `YELLOW` 或 `RED` 后，生成 4 张非交互诊断图：
+   - `01_score_psi_trend.png`（历史 Score PSI 与 Shadow 覆盖率趋势）
+   - `02_feature_drift_csi_shap.png`（10 维特征 CSI 与特征分贡献漂移）
+   - `03_vintage_monotonicity_swap.png`（主 vs 影 5 分箱坏账率单调曲线与 Swap-Set）
+   - `04_channel_slice_heterogeneity.png`（按 `user_install_attribution.gad_source` 切片的渠道风险异质性）
+2. 确定性输出根因三分类初判（`ENGINEERING_INCIDENT` / `TRAFFIC_MIX_SHIFT` / `MODEL_DECAY`）：
+   - 工程故障与渠道突变明确标 `allow_retrain = False`，防止用重训掩盖工程 Bug；
+   - 仅当判定 `MODEL_DECAY` 时设 `allow_retrain = True` 并自动生成 `retrain_brief.json` 供人工审批后启动重训；
+3. 输出 `monitor_critic_packet.json` 供独立只读子代理依据 `scorecard-monitor-critic` 技能审图。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+from sc_modeling.config import CardProfile
+from sc_modeling.monitor.ledger import append_monitor_ledger, load_monitor_ledger
+
+_ENGINEERING_ALERT_CODES: set[str] = {
+    "PARITY_DRIFT",
+    "LOW_SHADOW_COVERAGE",
+    "CONSTANT_OUTPUT",
+    "HIGH_NULL_RATE",
+    "HIGH_LATENCY",
+    "ELEVATED_NULL_RATE",
+}
+
+
+def _plot_score_psi_trend(ledger_rows: list[dict[str, Any]], out_path: Path) -> Path:
+    """图 1：历史账本 Score PSI 与 Shadow 覆盖率走势图。"""
+    daily_rows = [r for r in ledger_rows if r.get("command") == "monitor-daily"]
+    fig, ax1 = plt.subplots(figsize=(8.5, 4.2), dpi=140)
+
+    if not daily_rows:
+        ax1.text(0.5, 0.5, "No historical monitor-daily ledger records", ha="center", va="center")
+        ax1.set_title("01 Score PSI & Shadow Coverage Trend")
+        fig.tight_layout()
+        fig.savefig(out_path)
+        plt.close(fig)
+        return out_path
+
+    x = np.arange(len(daily_rows))
+    labels = [str(r.get("run_id", i))[-10:] for i, r in enumerate(daily_rows)]
+    psis = [
+        float(s["score_psi"]) if (s := r.get("summary", {})).get("score_psi") is not None else np.nan
+        for r in daily_rows
+    ]
+    covs = [
+        float(s["coverage_ratio"]) * 100.0 if (s := r.get("summary", {})).get("coverage_ratio") is not None else np.nan
+        for r in daily_rows
+    ]
+
+    ax1.plot(x, psis, marker="o", color="#1D4ED8", linewidth=2, label="Score PSI")
+    ax1.axhline(0.10, color="#D97706", linestyle="--", linewidth=1, label="Warn 0.10")
+    ax1.axhline(0.25, color="#DC2626", linestyle="--", linewidth=1, label="Red 0.25")
+    ax1.set_ylabel("Score PSI", color="#1D4ED8")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(labels, rotation=25, ha="right", fontsize=8)
+    ax1.grid(axis="y", alpha=0.25)
+
+    ax2 = ax1.twinx()
+    ax2.plot(x, covs, marker="s", color="#059669", linewidth=1.6, linestyle=":", label="Coverage %")
+    ax2.set_ylabel("Shadow Coverage (%)", color="#059669")
+    ax2.set_ylim(0, 105)
+
+    ax1.set_title("01 Score PSI & Shadow Coverage Trend")
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+    return out_path
+
+
+def _plot_feature_drift(daily_report: dict[str, Any] | None, out_path: Path) -> Path:
+    """图 2：10 维原始特征 CSI 与特征分贡献（SHAP PSI）横向对比图。"""
+    fig, ax = plt.subplots(figsize=(9.0, 4.8), dpi=140)
+    csi_rows = (daily_report or {}).get("feature_csi") or []
+    shap_rows = (daily_report or {}).get("feature_score_drift") or []
+
+    # 优先用原始特征 CSI 排序；若未抽样重放则退回特征分 PSI 排序
+    shap_map = {r["feature"]: float(r.get("shap_psi") or 0.0) for r in shap_rows}
+    if csi_rows:
+        items = csi_rows[:10]
+        feats = [r["feature"] for r in items][::-1]
+        csi_vals = [float(r.get("csi") or 0.0) for r in items][::-1]
+        shap_vals = [shap_map.get(f, 0.0) for f in feats]
+    elif shap_rows:
+        items = shap_rows[:10]
+        feats = [r["feature"] for r in items][::-1]
+        csi_vals = [0.0 for _ in feats]
+        shap_vals = [float(r.get("shap_psi") or 0.0) for r in items][::-1]
+    else:
+        ax.text(0.5, 0.5, "No feature drift metrics available", ha="center", va="center")
+        ax.set_title("02 Feature CSI vs Feature-Score PSI")
+        fig.tight_layout()
+        fig.savefig(out_path)
+        plt.close(fig)
+        return out_path
+
+    y_pos = np.arange(len(feats))
+    h = 0.36
+    ax.barh(y_pos + h / 2, csi_vals, height=h, color="#2563EB", label="Raw Feature CSI")
+    ax.barh(y_pos - h / 2, shap_vals, height=h, color="#F59E0B", label="Feature-Score PSI")
+    ax.axvline(0.15, color="#D97706", linestyle="--", linewidth=1)
+    ax.axvline(0.25, color="#DC2626", linestyle="--", linewidth=1)
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(feats, fontsize=8)
+    ax.set_xlabel("Drift Index (PSI / CSI)")
+    ax.set_title("02 Feature CSI vs Feature-Score PSI")
+    ax.legend(loc="lower right", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+    return out_path
+
+
+def _plot_vintage_monotonicity_and_swap(vintage_report: dict[str, Any] | None, out_path: Path) -> Path:
+    """图 3：主模型 vs 影子模型 5 分箱实盘坏账率曲线与 Swap-In/Swap-Out 对比。"""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.3), dpi=140)
+    horizons = (vintage_report or {}).get("horizons") or {}
+    target_h = None
+    for key in ("fpd15", "fpd7", "fpd1"):
+        if key in horizons and int((horizons[key] or {}).get("mature_count", 0)) > 0:
+            target_h = horizons[key]
+            break
+
+    if target_h is None:
+        ax1.text(0.5, 0.5, "No mature vintage samples yet", ha="center", va="center")
+        ax2.text(0.5, 0.5, "No Swap-Set yet", ha="center", va="center")
+        ax1.set_title("03a Quintile Bad Rate")
+        ax2.set_title("03b Swap-In vs Swap-Out")
+        fig.tight_layout()
+        fig.savefig(out_path)
+        plt.close(fig)
+        return out_path
+
+    chall_bins = (target_h.get("monotonicity_challenger") or {}).get("bins") or []
+    champ_bins = (target_h.get("monotonicity_champion") or {}).get("bins") or []
+    if chall_bins:
+        ax1.plot(
+            np.arange(1, len(chall_bins) + 1),
+            [b["bad_rate"] * 100.0 for b in chall_bins],
+            marker="o",
+            color="#059669",
+            linewidth=2,
+            label="Shadow Challenger",
+        )
+    if champ_bins:
+        ax1.plot(
+            np.arange(1, len(champ_bins) + 1),
+            [b["bad_rate"] * 100.0 for b in champ_bins],
+            marker="s",
+            color="#64748B",
+            linewidth=1.8,
+            linestyle="--",
+            label="Champion",
+        )
+    ax1.set_xlabel("Predicted Risk Quintile (1=Lowest, 5=Highest)")
+    ax1.set_ylabel("Observed Bad Rate (%)")
+    ax1.set_title(f"03a {target_h['horizon_name'].upper()} Quintile Monotonicity (n={target_h['mature_count']})")
+    ax1.legend(fontsize=8)
+    ax1.grid(alpha=0.25)
+
+    swap = target_h.get("swap_set_primary") or {}
+    in_br = float(swap.get("swap_in_bad_rate") or 0.0) * 100.0
+    out_br = float(swap.get("swap_out_bad_rate") or 0.0) * 100.0
+    in_n = int(swap.get("swap_in_count") or 0)
+    out_n = int(swap.get("swap_out_count") or 0)
+    ax2.bar([f"Swap-In\n(n={in_n})", f"Swap-Out\n(n={out_n})"], [in_br, out_br], color=["#10B981", "#EF4444"], width=0.5)
+    ax2.set_ylabel("Bad Rate (%)")
+    ax2.set_title("03b Swap-In (Shadow Pass) vs Swap-Out (Shadow Reject)")
+    ax2.grid(axis="y", alpha=0.25)
+
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+    return out_path
+
+
+def _analyze_channel_slices(samples_df: pd.DataFrame | None) -> list[dict[str, Any]]:
+    """按 `user_install_attribution.gad_source` 统计渠道切片样本量、影子均值与成熟坏账率。"""
+    if samples_df is None or samples_df.empty or "gad_source" not in samples_df.columns:
+        return []
+    work = samples_df.copy()
+    work["channel"] = work["gad_source"].fillna("UNKNOWN").astype(str).replace({"": "UNKNOWN"})
+    label_col = next((c for c in ("label_fpd15", "label_fpd7", "label_fpd1") if c in work.columns), None)
+    mature_col = f"mature_{label_col.split('_')[1]}" if label_col else None
+
+    rows: list[dict[str, Any]] = []
+    for ch, grp in work.groupby("channel", observed=False):
+        n_total = int(len(grp))
+        p_sha = pd.to_numeric(grp.get("shadow_prob"), errors="coerce").dropna()
+        bad_rate = None
+        mature_n = 0
+        if label_col and mature_col and mature_col in grp.columns:
+            m_grp = grp[grp[mature_col] == 1]
+            mature_n = int(len(m_grp))
+            if mature_n > 0:
+                bad_rate = round(float(pd.to_numeric(m_grp[label_col], errors="coerce").mean()), 4)
+        rows.append(
+            {
+                "channel": str(ch),
+                "total_count": n_total,
+                "mature_count": mature_n,
+                "mean_shadow_prob": round(float(p_sha.mean()), 4) if len(p_sha) > 0 else None,
+                "bad_rate": bad_rate,
+            }
+        )
+    rows.sort(key=lambda r: r["total_count"], reverse=True)
+    return rows
+
+
+def _plot_channel_slice(channel_rows: list[dict[str, Any]], out_path: Path) -> Path:
+    """图 4：渠道切片（`user_install_attribution.gad_source`）风险异质性柱状图。"""
+    fig, ax = plt.subplots(figsize=(8.8, 4.3), dpi=140)
+    if not channel_rows:
+        ax.text(0.5, 0.5, "No channel slice data available", ha="center", va="center")
+        ax.set_title("04 Channel Slice Heterogeneity (gad_source)")
+        fig.tight_layout()
+        fig.savefig(out_path)
+        plt.close(fig)
+        return out_path
+
+    top = channel_rows[:8]
+    labels = [f"{r['channel']}\n(n={r['total_count']})" for r in top]
+    vals = [
+        (float(r["bad_rate"]) * 100.0) if r.get("bad_rate") is not None else (float(r.get("mean_shadow_prob") or 0.0) * 100.0)
+        for r in top
+    ]
+    metric_name = "Bad Rate (%)" if any(r.get("bad_rate") is not None for r in top) else "Mean Shadow Prob (%)"
+    ax.bar(labels, vals, color="#6366F1", width=0.55)
+    ax.set_ylabel(metric_name)
+    ax.set_title("04 Channel Slice Heterogeneity (user_install_attribution.gad_source)")
+    ax.tick_params(axis="x", labelsize=8)
+    ax.grid(axis="y", alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+    return out_path
+
+
+def run_monitor_diagnose(
+    profile: CardProfile,
+    version: str,
+    run_id: str,
+    daily_report_path: Path | None = None,
+    vintage_report_path: Path | None = None,
+) -> dict[str, Any]:
+    """生成 4 张监控诊断图、执行根因三分类判定并导出 `monitor_critic_packet.json`。
+
+    根因分流逻辑：
+    1. 若存在 `PARITY_DRIFT` / `LOW_SHADOW_COVERAGE` / `CONSTANT_OUTPUT` / `HIGH_NULL_RATE` / `HIGH_LATENCY`
+       或 `BLOCK_BY_DAILY_RED` 中含工程告警 -> `ENGINEERING_INCIDENT`（`allow_retrain=False`）；
+    2. 否则若单一 `gad_source` 渠道坏账率显著高于大盘均值的 1.5 倍且样本 >= 30 -> `TRAFFIC_MIX_SHIFT`（`allow_retrain=False`）；
+    3. 否则（如全盘 `SCORE_PSI_RED` 或 `REJECT_PROMOTE` 衰减）-> `MODEL_DECAY`（`allow_retrain=True` 并导出 `retrain_brief.json`）。
+    """
+    run_dir = profile.tmp_root / "monitor" / profile.scoped_dir_name(version) / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    d_path = daily_report_path or (run_dir / "daily_report.json")
+    v_path = vintage_report_path or (run_dir / "vintage_report.json")
+
+    daily_rep = json.loads(d_path.read_text(encoding="utf-8")) if d_path.exists() else None
+    vintage_rep = json.loads(v_path.read_text(encoding="utf-8")) if v_path.exists() else None
+
+    samples_df: pd.DataFrame | None = None
+    samples_path = (vintage_rep or {}).get("samples_path")
+    if samples_path and Path(samples_path).exists():
+        samples_df = pd.read_parquet(samples_path)
+    elif (run_dir / "vintage_samples.parquet").exists():
+        samples_df = pd.read_parquet(run_dir / "vintage_samples.parquet")
+
+    ledger_rows = load_monitor_ledger(profile, version=version, limit=30)
+    channel_rows = _analyze_channel_slices(samples_df)
+
+    # Step 1: 渲染 4 张诊断图
+    p1 = _plot_score_psi_trend(ledger_rows, run_dir / "01_score_psi_trend.png")
+    p2 = _plot_feature_drift(daily_rep, run_dir / "02_feature_drift_csi_shap.png")
+    p3 = _plot_vintage_monotonicity_and_swap(vintage_rep, run_dir / "03_vintage_monotonicity_swap.png")
+    p4 = _plot_channel_slice(channel_rows, run_dir / "04_channel_slice_heterogeneity.png")
+
+    # Step 2: 确定性根因分流初判
+    daily_alerts = (daily_rep or {}).get("alerts") or []
+    alert_codes = {str(a.get("code", "")) for a in daily_alerts}
+    parity_failed = bool(daily_rep and (daily_rep.get("online_parity") or {}).get("passed") is False)
+    eng_hits = sorted((alert_codes & _ENGINEERING_ALERT_CODES) | ({"PARITY_DRIFT"} if parity_failed else set()))
+
+    valid_ch = [r for r in channel_rows if r.get("bad_rate") is not None and int(r.get("mature_count", 0)) >= 30]
+    channel_spike = False
+    spike_channels: list[str] = []
+    if len(valid_ch) >= 2:
+        overall_br = float(np.mean([r["bad_rate"] for r in valid_ch]))
+        for ch in valid_ch:
+            if overall_br > 0 and float(ch["bad_rate"]) >= overall_br * 1.5 and float(ch["bad_rate"]) - overall_br >= 0.08:
+                channel_spike = True
+                spike_channels.append(ch["channel"])
+
+    if eng_hits:
+        root_cause = "ENGINEERING_INCIDENT"
+        allow_retrain = False
+        action_summary = f"检测到工程异常信号 {eng_hits}，请优先排查线上 ETL/特征抽取或 Shadow 旁路写库，禁止盲目重训。"
+    elif channel_spike:
+        root_cause = "TRAFFIC_MIX_SHIFT"
+        allow_retrain = False
+        action_summary = f"检测到单渠道风险异常飙升（{', '.join(spike_channels)}），建议先排查广告投放渠道或前端拦截规则。"
+    else:
+        root_cause = "MODEL_DECAY"
+        allow_retrain = True
+        action_summary = "未见工程故障或单渠道偏态突刺，属于全盘分布漂移或模型区分度老化，可经人工审批后触发下一轮重训。"
+
+    # Step 3: 若允许重训，生成结构化 retrain_brief.json 衔接下一轮 auto-fe / model-loop
+    retrain_brief_path: str | None = None
+    if allow_retrain:
+        drifted_features = [
+            r["feature"]
+            for r in ((daily_rep or {}).get("feature_csi") or [])
+            if r.get("status") in ("YELLOW", "RED")
+        ]
+        brief = {
+            "card_id": profile.card_id,
+            "previous_version": version,
+            "generated_at": datetime.now(UTC).isoformat(),
+            "trigger_run_id": run_id,
+            "root_cause": root_cause,
+            "drifted_features_watchlist": drifted_features,
+            "observed_score_psi": ((daily_rep or {}).get("score_drift") or {}).get("score_psi"),
+            "recommended_next_commands": [
+                f"uv run sc-model extract --profile {profile.card_id} --env prod --domains all",
+                f"uv run sc-model auto-fe --profile {profile.card_id} --dataset-dir tmp/datasets/prod/{profile.card_id}",
+                f"uv run sc-model model-loop --profile {profile.card_id} --dataset-dir tmp/datasets/prod/{profile.card_id}",
+            ],
+        }
+        brief_file = run_dir / "retrain_brief.json"
+        brief_file.write_text(json.dumps(brief, ensure_ascii=False, indent=2), encoding="utf-8")
+        retrain_brief_path = str(brief_file)
+
+    packet: dict[str, Any] = {
+        "passed": True,
+        "run_id": run_id,
+        "card_id": profile.card_id,
+        "version": version,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "root_cause_classification": root_cause,
+        "allow_retrain": allow_retrain,
+        "engineering_hits": eng_hits,
+        "spike_channels": spike_channels,
+        "action_summary": action_summary,
+        "retrain_brief_path": retrain_brief_path,
+        "visual_review_checklist": [
+            {"plot": "01_score_psi_trend", "path": str(p1)},
+            {"plot": "02_feature_drift_csi_shap", "path": str(p2)},
+            {"plot": "03_vintage_monotonicity_swap", "path": str(p3)},
+            {"plot": "04_channel_slice_heterogeneity", "path": str(p4)},
+        ],
+        "channel_slices": channel_rows,
+        "daily_summary": {
+            "status": (daily_rep or {}).get("status"),
+            "score_psi": ((daily_rep or {}).get("score_drift") or {}).get("score_psi"),
+            "coverage_ratio": ((daily_rep or {}).get("traffic") or {}).get("shadow_coverage_ratio"),
+            "parity_passed": ((daily_rep or {}).get("online_parity") or {}).get("passed"),
+        }
+        if daily_rep
+        else None,
+        "vintage_summary": {
+            "status": (vintage_rep or {}).get("status"),
+            "rollout_decision": (vintage_rep or {}).get("rollout_decision"),
+        }
+        if vintage_rep
+        else None,
+    }
+    packet_path = run_dir / "monitor_critic_packet.json"
+    packet["packet_path"] = str(packet_path)
+    packet_path.write_text(json.dumps(packet, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    append_monitor_ledger(
+        profile,
+        {
+            "run_id": run_id,
+            "command": "monitor-diagnose",
+            "version": version,
+            "status": "GREEN",
+            "exit_code": 0,
+            "summary": {
+                "root_cause": root_cause,
+                "allow_retrain": allow_retrain,
+                "packet_path": str(packet_path),
+            },
+        },
+    )
+    return packet

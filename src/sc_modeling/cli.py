@@ -39,6 +39,12 @@ from sc_modeling.loop.auto_fe_loop import run_auto_fe_loop
 from sc_modeling.loop.feature_loop import run_multidomain_feature_loop
 from sc_modeling.loop.model_loop import run_model_loop
 from sc_modeling.miners.multidomain_assembler import load_multidomain_bundle
+from sc_modeling.monitor import (
+    backfill_monitor_baseline,
+    run_daily_monitor,
+    run_monitor_diagnose,
+    run_vintage_monitor,
+)
 from sc_modeling.pit.sql_lint import lint_all_domain_sqls, lint_pit_sql_file
 from sc_modeling.slicing.cohort_slicer import (
     ALL_13_SLICE_DIMS,
@@ -188,6 +194,42 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Emergency manual override to bypass real CLI trace discipline gate before unlocking Locked OOT",
     )
+
+    # Monitoring Loop 4 条确定性子命令（退出码：0=GREEN / 1=YELLOW / 2=RED）
+    p_mb = sub.add_parser("monitor-baseline", help="Backfill or generate monitor_baseline.json for a released model")
+    p_mb.add_argument("--profile", required=True)
+    p_mb.add_argument("--version", required=True)
+    p_mb.add_argument("--dataset", default=None)
+    p_mb.add_argument("--dataset-dir", default=None)
+    p_mb.add_argument("--meta-path", default=None)
+
+    p_md = sub.add_parser("monitor-daily", help="Run T+1 label-free shadow monitoring (coverage/latency/PSI/parity/CSI)")
+    p_md.add_argument("--profile", required=True)
+    p_md.add_argument("--version", required=True)
+    p_md.add_argument("--env", choices=["test", "prod"], required=True)
+    p_md.add_argument("--since", default=None)
+    p_md.add_argument("--until", default=None)
+    p_md.add_argument("--window-days", type=int, default=7)
+    p_md.add_argument("--parity-samples", type=int, default=100)
+    p_md.add_argument("--baseline-path", default=None)
+    p_md.add_argument("--run-id", default=None)
+
+    p_mv = sub.add_parser("monitor-vintage", help="Run mature loan vintage evaluation and Shadow->Canary rollout arbiter")
+    p_mv.add_argument("--profile", required=True)
+    p_mv.add_argument("--version", required=True)
+    p_mv.add_argument("--env", choices=["test", "prod"], required=True)
+    p_mv.add_argument("--since", default=None)
+    p_mv.add_argument("--until", default=None)
+    p_mv.add_argument("--horizons", default="1,7,15")
+    p_mv.add_argument("--baseline-path", default=None)
+    p_mv.add_argument("--run-id", default=None)
+
+    p_mdiag = sub.add_parser("monitor-diagnose", help="Generate monitoring diagnostic plots and root-cause Critic packet")
+    p_mdiag.add_argument("--profile", required=True)
+    p_mdiag.add_argument("--version", required=True)
+    p_mdiag.add_argument("--run-id", required=True)
+    p_mdiag.add_argument("--daily-report", default=None)
+    p_mdiag.add_argument("--vintage-report", default=None)
 
     args = parser.parse_args(argv)
     profile = load_profile(args.profile)
@@ -566,6 +608,85 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
             "trace_gate_overridden": bool(args.skip_trace_gate),
             "meta_path": str(meta_resolved),
             "oot_accessed": True,
+        }
+
+    if args.command == "monitor-baseline":
+        ds_path = Path(args.dataset).resolve() if args.dataset else None
+        ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else None
+        meta_resolved = Path(args.meta_path).resolve() if args.meta_path else None
+        res = backfill_monitor_baseline(
+            profile=profile,
+            version=args.version,
+            dataset_path=ds_path,
+            dataset_dir=ds_dir,
+            meta_path=meta_resolved,
+        )
+        _print_json(res)
+        return 0, {
+            "passed": bool(res.get("passed", True)),
+            "version": args.version,
+            "features_count": res.get("features_count"),
+            "baseline_path": res.get("baseline_path"),
+        }
+
+    if args.command == "monitor-daily":
+        b_path = Path(args.baseline_path).resolve() if args.baseline_path else None
+        res = run_daily_monitor(
+            profile=profile,
+            version=args.version,
+            env=args.env,
+            since=args.since,
+            until=args.until,
+            window_days=args.window_days,
+            parity_samples=args.parity_samples,
+            baseline_path=b_path,
+            run_id=args.run_id,
+        )
+        _print_json(res)
+        return int(res["exit_code"]), {
+            "status": res["status"],
+            "version": args.version,
+            "run_id": res["run_id"],
+            "score_psi": (res.get("score_drift") or {}).get("score_psi"),
+        }
+
+    if args.command == "monitor-vintage":
+        b_path = Path(args.baseline_path).resolve() if args.baseline_path else None
+        horizons = [int(x) for x in _parse_csv_arg(args.horizons)] or [1, 7, 15]
+        res = run_vintage_monitor(
+            profile=profile,
+            version=args.version,
+            env=args.env,
+            since=args.since,
+            until=args.until,
+            horizons=horizons,
+            baseline_path=b_path,
+            run_id=args.run_id,
+        )
+        _print_json(res)
+        return int(res["exit_code"]), {
+            "status": res["status"],
+            "version": args.version,
+            "run_id": res["run_id"],
+            "rollout_decision": res.get("rollout_decision"),
+        }
+
+    if args.command == "monitor-diagnose":
+        d_rep = Path(args.daily_report).resolve() if args.daily_report else None
+        v_rep = Path(args.vintage_report).resolve() if args.vintage_report else None
+        res = run_monitor_diagnose(
+            profile=profile,
+            version=args.version,
+            run_id=args.run_id,
+            daily_report_path=d_rep,
+            vintage_report_path=v_rep,
+        )
+        _print_json(res)
+        return 0, {
+            "version": args.version,
+            "run_id": args.run_id,
+            "root_cause": res.get("root_cause_classification"),
+            "allow_retrain": bool(res.get("allow_retrain", False)),
         }
 
     return 1, {"error": f"unknown_command:{args.command}"}

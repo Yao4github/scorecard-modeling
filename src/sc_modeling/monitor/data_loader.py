@@ -1,0 +1,500 @@
+"""只读生产/测试从库监控数据加载与线上特征公式重放模块。
+
+职责边界：
+1. 全部 SQL 强制经过 `sc_modeling.data.extractor._assert_read_only_sql` 与 `resolve_db_config(env)`，
+   仅允许 `SELECT` / `WITH` 只读查询，严禁写入业务表或生产库；
+2. 全部时间过滤条件直接按数据库字段原生时间（如 `rcp_risk_score_shadow_log.create_time`）执行，
+   严禁擅自加减 UTC+8 时区偏移；
+3. 严禁在返回给上层或日志落盘的摘要中暴露明文 BVN，需展示时统一经 `mask_bvn` 脱敏；
+4. `compute_ng_a_track_a_v1_features_from_tables` 100% 复刻 `../scorecard-ng/app/core/etl.py` 中
+   `extract_ng_a_credit_track_a_v1_features` 的 10 维纯 CRC 特征逻辑，用于 T+1 Online Parity 重放验证。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pymysql
+
+from sc_modeling.config import CardProfile
+from sc_modeling.data.extractor import _assert_read_only_sql, resolve_db_config
+
+# ng_a_credit_track_a_v1 线上 10 维特征标准顺序（与 model_meta.json 严格一致）
+NG_A_TRACK_A_V1_FEATURES: list[str] = [
+    "non_performing_rate",
+    "performing_facilities",
+    "gender",
+    "feat_secured_to_total_ratio",
+    "feat_closed_to_total_ratio",
+    "crc_new_inquiry_3m_cnt",
+    "days_since_latest_inquiry",
+    "crc_new_active_gt0_to_total_ratio",
+    "crc_new_non_perf_to_active_ratio",
+    "credit_usage_rate",
+]
+
+
+def mask_bvn(bvn: str | None) -> str:
+    """对 BVN 进行不可逆脱敏（`前3****后4`），禁止任何明文敏感证件号落盘。"""
+    s = str(bvn or "").strip()
+    if len(s) <= 4:
+        return "***"
+    return f"{s[:3]}****{s[-4:]}"
+
+
+def _clean_balance_robust(val: Any) -> float:
+    """复刻 `scorecard-ng/app/core/etl.py:_clean_balance_robust` 的金额字符串清洗逻辑。"""
+    if val is None:
+        return 0.0
+    if isinstance(val, (int, float, np.number)):
+        fval = float(val)
+        return 0.0 if math_isnan(fval) else fval
+    cleaned = str(val).replace(",", "").replace(" ", "").strip()
+    if not cleaned or cleaned.lower() in ("nan", "none", "null"):
+        return 0.0
+    try:
+        return float(cleaned)
+    except ValueError:
+        return 0.0
+
+
+def math_isnan(v: float) -> bool:
+    """安全判断浮点数 NaN（兼容 numpy 标量）。"""
+    return bool(np.isnan(v))
+
+
+def _parse_flex_date_safe(val: Any):
+    """复刻 `scorecard-ng/app/core/etl.py:_parse_flex_date_safe` 的多格式日期解析逻辑。"""
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if hasattr(val, "year") and hasattr(val, "month") and hasattr(val, "day"):
+        return val
+    s = str(val).strip()
+    if not s or s.lower() in ("none", "null", "nan"):
+        return None
+    for fmt in (
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+        "%d-%b-%Y",
+        "%d-%b-%Y %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_gender(val: Any) -> float:
+    """复刻 `scorecard-ng/app/core/etl.py:parse_gender` 的性别编码口径（1=男, 2=女, 0=未知）。"""
+    if val is None or val == "":
+        return 0.0
+    s = str(val).strip().lower()
+    if s in ("1", "1.0", "male", "m", "男"):
+        return 1.0
+    if s in ("2", "2.0", "female", "f", "女"):
+        return 2.0
+    if s in ("0", "0.0"):
+        return 0.0
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+
+def _subtract_months_like_relativedelta(d, months: int = 3):
+    """等价于 `dateutil.relativedelta(months=3)` 的纯标准库日期减月实现。"""
+    total_months = d.year * 12 + (d.month - 1) - months
+    year = total_months // 12
+    month = total_months % 12 + 1
+    # 处理月末跨月（如 5 月 31 日减 3 个月 -> 2 月 28/29 日）
+    if month == 2:
+        is_leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+        max_day = 29 if is_leap else 28
+    elif month in (4, 6, 9, 11):
+        max_day = 30
+    else:
+        max_day = 31
+    day = min(d.day, max_day)
+    return d.replace(year=year, month=month, day=day)
+
+
+def compute_ng_a_track_a_v1_features_from_tables(
+    rcf_row: dict[str, Any] | None,
+    report_row: dict[str, Any] | None,
+    cf_rows: list[dict[str, Any]] | None = None,
+    inq_rows: list[dict[str, Any]] | None = None,
+    user_info_row: dict[str, Any] | None = None,
+    fallback_now: datetime | None = None,
+) -> dict[str, float]:
+    """纯函数：根据底层 CRC 与用户表行快照重放 `ng_a_credit_track_a_v1` 10 维特征。
+
+    说明：
+    - 输入表关系为 `rcp_crc_risk_control_features`、`rcp_crc_report`、
+      `rcp_crc_credit_facility_history24`、`rcp_crc_inquiry_history_details` 与 `user_info`；
+    - 所有除零保护、四舍五入精度（`round(..., 2)` / `round(..., 4)`）与空值回退
+      均与 `scorecard-ng/app/core/etl.py:extract_ng_a_credit_track_a_v1_features` 严格对齐。
+    """
+    def _to_float_or_zero(val: Any) -> float:
+        if val is None or val == "":
+            return 0.0
+        try:
+            return float(str(val).replace(",", "").strip())
+        except (ValueError, TypeError):
+            return 0.0
+
+    rcf = rcf_row or {}
+    rep = report_row or {}
+    ui = user_info_row or {}
+
+    # Step 1: 解析 rcp_crc_risk_control_features 6 维基础征信特征
+    facilities = _to_float_or_zero(rcf.get("facilities"))
+    perf_fac = _to_float_or_zero(rcf.get("performing_facilities"))
+    non_perf_fac = _to_float_or_zero(rcf.get("non_performing_facilities"))
+    secured_acc = _to_float_or_zero(rcf.get("secured_accounts"))
+    closed_acc = _to_float_or_zero(rcf.get("total_closed_accounts"))
+
+    raw_non_perf_rate = rcf.get("non_performing_rate")
+    if raw_non_perf_rate not in (None, ""):
+        non_performing_rate = round(_to_float_or_zero(raw_non_perf_rate), 2)
+    else:
+        non_performing_rate = round(non_perf_fac / facilities, 2) if facilities > 0 else 0.0
+
+    credit_usage_rate = round(_to_float_or_zero(rcf.get("credit_usage_rate")), 4)
+
+    # Step 2: 解析 rcp_crc_report 最新报告创建时间与性别字段
+    rep_dt = fallback_now or datetime.now()
+    if rep.get("create_time") is not None:
+        raw_ct = rep.get("create_time")
+        if isinstance(raw_ct, datetime):
+            rep_dt = raw_ct
+        else:
+            parsed_rep = _parse_flex_date_safe(raw_ct)
+            if parsed_rep is not None:
+                rep_dt = datetime.combine(parsed_rep, datetime.min.time())
+
+    crc_gender_raw = rcf.get("gender")
+    if not crc_gender_raw and rep.get("gender"):
+        crc_gender_raw = rep.get("gender")
+
+    # Step 3: 聚合 rcp_crc_credit_facility_history24 与 rcp_crc_inquiry_history_details 衍生指标
+    active_accounts_gt0 = 0
+    three_month_recent_inquiries = 0
+    days_since_latest_inquiry = 0
+
+    if rep.get("id") is not None or cf_rows or inq_rows:
+        active_accounts_gt0 = len(
+            {
+                str((row or {}).get("account_number") or "")
+                for row in (cf_rows or [])
+                if _clean_balance_robust((row or {}).get("current_balance_cal")) > 0.0
+            }
+        )
+
+        rep_date = rep_dt.date()
+        three_m_ago = _subtract_months_like_relativedelta(rep_date, months=3)
+        inq_dates = []
+        for row in inq_rows or []:
+            d = _parse_flex_date_safe((row or {}).get("inquiry_date"))
+            if d is None:
+                continue
+            inq_dates.append(d)
+            if d >= three_m_ago:
+                three_month_recent_inquiries += 1
+        days_since_latest_inquiry = (rep_date - max(inq_dates)).days if inq_dates else 0
+
+    # Step 4: 性别回退 user_info.gender
+    gender_val = _parse_gender(crc_gender_raw)
+    if gender_val == 0.0 and ui:
+        gender_val = _parse_gender(ui.get("gender"))
+
+    return {
+        "non_performing_rate": float(non_performing_rate),
+        "performing_facilities": float(perf_fac),
+        "gender": float(gender_val),
+        "feat_secured_to_total_ratio": float(secured_acc / (facilities + 1.0)),
+        "feat_closed_to_total_ratio": float(closed_acc / (facilities + 1.0)),
+        "crc_new_inquiry_3m_cnt": float(three_month_recent_inquiries),
+        "days_since_latest_inquiry": float(days_since_latest_inquiry),
+        "crc_new_active_gt0_to_total_ratio": float(active_accounts_gt0 / (facilities + 1.0)),
+        "crc_new_non_perf_to_active_ratio": float(non_perf_fac / (active_accounts_gt0 + 1.0)),
+        "credit_usage_rate": float(credit_usage_rate),
+    }
+
+
+def _open_read_only_connection(profile: CardProfile, env: str) -> pymysql.Connection:
+    """通过 `resolve_db_config` 打开只读数据库连接（强制读 `./tmp/.env.<env>`）。"""
+    cfg = resolve_db_config(profile, env=env)
+    return pymysql.connect(
+        host=cfg["host"],
+        port=cfg["port"],
+        user=cfg["user"],
+        password=cfg["password"],
+        database=cfg["database"],
+        charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor,
+        read_timeout=cfg["read_timeout"],
+    )
+
+
+def _execute_ro(cur: Any, sql: str, params: dict[str, Any], tag: str) -> list[dict[str, Any]]:
+    """执行经过只读门禁校验的参数化 SELECT 查询。"""
+    _assert_read_only_sql(sql, tag)
+    cur.execute(sql, params)
+    return list(cur.fetchall())
+
+
+def fetch_shadow_daily_bundle(
+    profile: CardProfile,
+    version: str,
+    env: str,
+    since: str | None = None,
+    until: str | None = None,
+    window_days: int = 7,
+    parity_samples: int = 100,
+    conn: Any | None = None,
+) -> dict[str, pd.DataFrame]:
+    """从生产/测试只读从库拉取 T+1 无标签监控所需 4 份数据集。
+
+    返回字典键：
+    - `shadow_df`: `rcp_risk_score_shadow_log` 影子日志切片；
+    - `primary_df`: `rcp_risk_score` 主模型打分日志切片（用于核对 Shadow 覆盖率）；
+    - `credit_df`: `rcp_product_credit` 授信结果（用于核对主模型放过但影子高危比例）；
+    - `replay_features_df`: 抽样回查 CRC 表重算出的 10 维特征 + `shadow_prob` 对照帧。
+    """
+    mon_cfg = profile.monitor_config
+    shadow_table = str(mon_cfg.get("shadow_log_table", "rcp_risk_score_shadow_log"))
+    primary_table = str(mon_cfg.get("primary_score_table", "rcp_risk_score"))
+    credit_table = str(mon_cfg.get("credit_result_table", "rcp_product_credit"))
+    champion_version = str(profile.raw.get("champion", {}).get("version", "a_ng_modelv2"))
+    tenant_id = int(profile.tenant_ids[0]) if profile.tenant_ids else 9
+    is_new = int(profile.is_new)
+
+    # 严格按数据库原生时间字符串构造过滤窗口，不擅自加减 UTC+8 偏移
+    resolved_since = since or (
+        datetime.now(UTC).replace(tzinfo=None) - timedelta(days=window_days)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+
+    until_clause = " AND create_time < %(until)s" if until else ""
+    base_params: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "is_new": is_new,
+        "shadow_model": version,
+        "primary_model": champion_version,
+        "since": resolved_since,
+    }
+    if until:
+        base_params["until"] = until
+
+    shadow_sql = (
+        f"SELECT id, tenant_id, user_id, bvn_no, is_new, primary_model, primary_score, primary_prob, "
+        f"shadow_model, shadow_score, shadow_prob, shadow_feature_scores, latency_ms, create_time "
+        f"FROM {shadow_table} "
+        f"WHERE tenant_id = %(tenant_id)s AND is_new = %(is_new)s "
+        f"AND shadow_model = %(shadow_model)s AND create_time >= %(since)s{until_clause} "
+        f"ORDER BY create_time ASC, id ASC"
+    )
+    primary_sql = (
+        f"SELECT id, tenant_id, user_id, bvn_no, is_new, model, total_score, risk_probability, create_time "
+        f"FROM {primary_table} "
+        f"WHERE tenant_id = %(tenant_id)s AND is_new = %(is_new)s "
+        f"AND model = %(primary_model)s AND create_time >= %(since)s{until_clause}"
+    )
+    credit_sql = (
+        f"SELECT id, tenant_id, user_id, credit_amount, status, score_model, risk_score, create_time "
+        f"FROM {credit_table} "
+        f"WHERE tenant_id = %(tenant_id)s AND create_time >= %(since)s{until_clause}"
+    )
+
+    own_conn = conn is None
+    db_conn = _open_read_only_connection(profile, env=env) if own_conn else conn
+    try:
+        with db_conn.cursor() as cur:
+            shadow_rows = _execute_ro(cur, shadow_sql, base_params, "shadow_log")
+            primary_rows = _execute_ro(cur, primary_sql, base_params, "primary_score")
+            credit_rows = _execute_ro(cur, credit_sql, base_params, "product_credit")
+
+            shadow_df = pd.DataFrame(shadow_rows)
+            primary_df = pd.DataFrame(primary_rows)
+            credit_df = pd.DataFrame(credit_rows)
+
+            # Step 4: 从最近一截影子记录抽样 `parity_samples` 条 BVN 回查底层 CRC 表做 Parity 重算
+            replay_records: list[dict[str, Any]] = []
+            if parity_samples > 0 and not shadow_df.empty and "bvn_no" in shadow_df.columns:
+                sample_slice = (
+                    shadow_df.dropna(subset=["bvn_no"])
+                    .tail(parity_samples)
+                    .to_dict(orient="records")
+                )
+                for srow in sample_slice:
+                    bvn_val = str(srow.get("bvn_no") or "").strip()
+                    if not bvn_val:
+                        continue
+                    rcf_rows = _execute_ro(
+                        cur,
+                        "SELECT * FROM rcp_crc_risk_control_features WHERE bvn_number = %(bvn)s ORDER BY id DESC LIMIT 1",
+                        {"bvn": bvn_val},
+                        "crc_rcf",
+                    )
+                    rep_rows = _execute_ro(
+                        cur,
+                        "SELECT id, create_time, gender FROM rcp_crc_report "
+                        "WHERE bvn_number = %(bvn)s AND (del_flag IS NULL OR del_flag IN ('0', '')) "
+                        "ORDER BY id DESC LIMIT 1",
+                        {"bvn": bvn_val},
+                        "crc_report",
+                    )
+                    rep_row = rep_rows[0] if rep_rows else None
+                    cf_rows: list[dict[str, Any]] = []
+                    inq_rows: list[dict[str, Any]] = []
+                    if rep_row and rep_row.get("id") is not None:
+                        cf_rows = _execute_ro(
+                            cur,
+                            "SELECT account_number, current_balance_cal FROM rcp_crc_credit_facility_history24 "
+                            "WHERE report_id = %(rid)s AND (del_flag IS NULL OR del_flag IN ('0', ''))",
+                            {"rid": rep_row["id"]},
+                            "crc_cf24",
+                        )
+                        inq_rows = _execute_ro(
+                            cur,
+                            "SELECT inquiry_date FROM rcp_crc_inquiry_history_details "
+                            "WHERE report_id = %(rid)s AND (del_flag IS NULL OR del_flag IN ('0', ''))",
+                            {"rid": rep_row["id"]},
+                            "crc_inq",
+                        )
+                    ui_rows = _execute_ro(
+                        cur,
+                        "SELECT gender FROM user_info WHERE tenant_id = %(tid)s AND bvn_no = %(bvn)s ORDER BY id DESC LIMIT 1",
+                        {"tid": tenant_id, "bvn": bvn_val},
+                        "user_info_gender",
+                    )
+                    feats = compute_ng_a_track_a_v1_features_from_tables(
+                        rcf_row=rcf_rows[0] if rcf_rows else None,
+                        report_row=rep_row,
+                        cf_rows=cf_rows,
+                        inq_rows=inq_rows,
+                        user_info_row=ui_rows[0] if ui_rows else None,
+                    )
+                    replay_records.append(
+                        {
+                            "bvn_masked": mask_bvn(bvn_val),
+                            "shadow_prob": srow.get("shadow_prob"),
+                            "shadow_score": srow.get("shadow_score"),
+                            **feats,
+                        }
+                    )
+            replay_df = pd.DataFrame(replay_records)
+    finally:
+        if own_conn:
+            db_conn.close()
+
+    return {
+        "shadow_df": shadow_df,
+        "primary_df": primary_df,
+        "credit_df": credit_df,
+        "replay_features_df": replay_df,
+    }
+
+
+def fetch_shadow_vintage_bundle(
+    profile: CardProfile,
+    version: str,
+    env: str,
+    since: str | None = None,
+    until: str | None = None,
+    conn: Any | None = None,
+) -> pd.DataFrame:
+    """拉取关联放款订单（`order_apply`）与广告归因（`user_install_attribution`）的成熟评估宽表。
+
+    强制约束：
+    - 仅取 `rcp_risk_score_shadow_log.create_time <= order_apply.create_time` 的最新一条影子打分；
+    - `order_apply` 严格过滤 `tenant_id = 9`、`is_usernew = 1` 与 `loan_time IS NOT NULL`；
+    - 返回前脱敏移除完整 `bvn_no`（仅保留 `bvn_masked`）。
+    """
+    mon_cfg = profile.monitor_config
+    shadow_table = str(mon_cfg.get("shadow_log_table", "rcp_risk_score_shadow_log"))
+    order_table = str(mon_cfg.get("order_table", "order_apply"))
+    attr_table = str(mon_cfg.get("attribution_table", "user_install_attribution"))
+    tenant_id = int(profile.tenant_ids[0]) if profile.tenant_ids else 9
+    is_new = int(profile.is_new)
+
+    params: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "is_new": is_new,
+        "shadow_model": version,
+    }
+    since_clause = ""
+    if since:
+        since_clause += " AND oa.create_time >= %(since)s"
+        params["since"] = since
+    if until:
+        since_clause += " AND oa.create_time < %(until)s"
+        params["until"] = until
+
+    sql = f"""
+        SELECT
+            oa.id AS order_id,
+            oa.user_id AS user_id,
+            oa.bvn_no AS bvn_no,
+            oa.create_time AS order_create_time,
+            oa.loan_time AS loan_time,
+            oa.first_must_refund_time AS first_must_refund_time,
+            oa.overdue_days AS overdue_days,
+            sl.primary_model AS primary_model,
+            sl.primary_score AS primary_score,
+            sl.primary_prob AS primary_prob,
+            sl.shadow_model AS shadow_model,
+            sl.shadow_score AS shadow_score,
+            sl.shadow_prob AS shadow_prob,
+            sl.create_time AS shadow_score_time,
+            uia.gad_source AS gad_source
+        FROM {order_table} AS oa
+        INNER JOIN {shadow_table} AS sl
+            ON sl.id = (
+                SELECT s2.id
+                FROM {shadow_table} AS s2
+                WHERE s2.tenant_id = oa.tenant_id
+                  AND s2.bvn_no = oa.bvn_no
+                  AND s2.shadow_model = %(shadow_model)s
+                  AND s2.create_time <= oa.create_time
+                ORDER BY s2.create_time DESC, s2.id DESC
+                LIMIT 1
+            )
+        LEFT JOIN {attr_table} AS uia
+            ON uia.id = (
+                SELECT u2.id
+                FROM {attr_table} AS u2
+                WHERE u2.tenant_id = oa.tenant_id
+                  AND u2.user_id = oa.user_id
+                  AND u2.create_time < oa.create_time
+                ORDER BY u2.create_time DESC, u2.id DESC
+                LIMIT 1
+            )
+        WHERE oa.tenant_id = %(tenant_id)s
+          AND oa.is_usernew = %(is_new)s
+          AND oa.loan_time IS NOT NULL{since_clause}
+        ORDER BY oa.create_time ASC, oa.id ASC
+    """
+
+    own_conn = conn is None
+    db_conn = _open_read_only_connection(profile, env=env) if own_conn else conn
+    try:
+        with db_conn.cursor() as cur:
+            rows = _execute_ro(cur, sql, params, "shadow_vintage_join")
+    finally:
+        if own_conn:
+            db_conn.close()
+
+    df = pd.DataFrame(rows)
+    if not df.empty and "bvn_no" in df.columns:
+        df["bvn_masked"] = df["bvn_no"].map(mask_bvn)
+        df = df.drop(columns=["bvn_no"])
+    return df

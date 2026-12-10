@@ -1,0 +1,423 @@
+"""成熟放款样本表现评估与 Shadow -> Canary 20% 晋级裁判模块（Monitoring Vintage）。
+
+职责边界：
+1. 严格按 `DATE_ADD(order_apply.first_must_refund_time, INTERVAL h DAY) < as_of_date` 过滤成熟放款样本，
+   杜绝把在途未到期订单误算作好客；
+2. 在同一批成熟放款样本上对比主冠军（`primary_prob`）与影子挑战者（`shadow_prob`）的
+   KS、AUC、5 分箱单调性、校准偏差与 Swap-In/Swap-Out 坏账率（两者均为 $P_{\text{bad}}$，严禁极性二次翻转）；
+3. 联合近 7 日 `monitor-daily` 巡检健康度给出确定性放量裁判（`HOLD_*` / `PROMOTE_TO_CANARY_20*` /
+   `REJECT_PROMOTE` / `BLOCK_BY_DAILY_RED`），仅输出建议补丁，严禁自动修改线上路由配置；
+4. 落盘脱敏切片样本 `vintage_samples.parquet`（不含明文 `bvn_no`）供 `monitor-diagnose` 使用。
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from sc_modeling.config import CardProfile
+from sc_modeling.critic.plot_diagnostics import compute_ordered_bin_rates
+from sc_modeling.gates.keep_drop_oracle import compute_metrics
+from sc_modeling.monitor.baseline import load_monitor_baseline
+from sc_modeling.monitor.daily_monitor import STATUS_TO_EXIT_CODE
+from sc_modeling.monitor.data_loader import fetch_shadow_vintage_bundle, mask_bvn
+from sc_modeling.monitor.ledger import append_monitor_ledger, load_monitor_ledger
+
+
+def _compute_swap_set_at_quantile(
+    y: np.ndarray,
+    p_champ: np.ndarray,
+    p_chall: np.ndarray,
+    reject_quantile: float,
+) -> dict[str, Any]:
+    """在指定拒单分位口径下计算 Swap-In（影过主拒）与 Swap-Out（影拒主过）坏账表现。"""
+    if len(y) < 10:
+        return {
+            "reject_quantile": reject_quantile,
+            "swap_in_count": 0,
+            "swap_in_bad_rate": None,
+            "swap_out_count": 0,
+            "swap_out_bad_rate": None,
+        }
+    thr_c = float(np.quantile(p_champ, reject_quantile))
+    thr_s = float(np.quantile(p_chall, reject_quantile))
+    champ_rej = p_champ >= thr_c
+    chall_rej = p_chall >= thr_s
+    swap_in = (~chall_rej) & champ_rej
+    swap_out = chall_rej & (~champ_rej)
+    return {
+        "reject_quantile": reject_quantile,
+        "champ_cutoff": round(thr_c, 6),
+        "challenger_cutoff": round(thr_s, 6),
+        "swap_in_count": int(swap_in.sum()),
+        "swap_in_bad_rate": round(float(y[swap_in].mean()), 4) if swap_in.any() else None,
+        "swap_out_count": int(swap_out.sum()),
+        "swap_out_bad_rate": round(float(y[swap_out].mean()), 4) if swap_out.any() else None,
+    }
+
+
+def _check_bin_monotonicity(prob: pd.Series, y: np.ndarray, q: int = 5) -> dict[str, Any]:
+    """检查 5 分箱坏账率是否严重反转（最高预测风险箱坏账率明显低于最低风险箱）。"""
+    bins = compute_ordered_bin_rates(prob, y, q=q)
+    if len(bins) < 2:
+        return {"bins": bins, "inverted": False, "top_minus_bottom": None}
+    bottom_rate = float(bins[0]["bad_rate"])
+    top_rate = float(bins[-1]["bad_rate"])
+    diff = round(top_rate - bottom_rate, 5)
+    # 若最高风险箱坏账率比最低风险箱低超过 2 个百分点，判为严重单调性反转
+    inverted = bool(top_rate < bottom_rate - 0.02)
+    return {
+        "bins": bins,
+        "inverted": inverted,
+        "top_minus_bottom": diff,
+    }
+
+
+def _evaluate_single_horizon(
+    df: pd.DataFrame,
+    horizon: int,
+    as_of_date: date,
+    swap_quantile: float,
+) -> dict[str, Any]:
+    """针对单个逾期窗口（如 FPD1/FPD7/FPD15）执行严格成熟过滤与主/影对照评估。"""
+    due_dates = pd.to_datetime(df["first_must_refund_time"], errors="coerce").dt.date
+    mature_mask = due_dates.notna() & ((due_dates + timedelta(days=horizon)) < as_of_date)
+    sub = df[mature_mask].copy()
+
+    # 同步过滤主/影概率缺失的无效行，保证同一批样本公平对比
+    sub["p_pri"] = pd.to_numeric(sub["primary_prob"], errors="coerce")
+    sub["p_sha"] = pd.to_numeric(sub["shadow_prob"], errors="coerce")
+    sub = sub.dropna(subset=["p_pri", "p_sha"]).copy()
+
+    if len(sub) == 0:
+        return {
+            "horizon": horizon,
+            "horizon_name": f"fpd{horizon}",
+            "mature_count": 0,
+            "metrics_challenger": None,
+            "metrics_champion": None,
+            "ks_lift_vs_champion": None,
+            "auc_lift_vs_champion": None,
+            "calibration_gap_challenger": None,
+            "monotonicity_challenger": {"bins": [], "inverted": False, "top_minus_bottom": None},
+            "monotonicity_champion": {"bins": [], "inverted": False, "top_minus_bottom": None},
+            "swap_set_primary": None,
+            "swap_set_top30": None,
+        }
+
+    overdue = pd.to_numeric(sub["overdue_days"], errors="coerce").fillna(0.0)
+    y = (overdue >= horizon).astype(np.int64).to_numpy()
+    p_pri = sub["p_pri"].to_numpy(dtype=np.float64)
+    p_sha = sub["p_sha"].to_numpy(dtype=np.float64)
+
+    m_chall = compute_metrics(y, p_sha)
+    m_champ = compute_metrics(y, p_pri)
+    mean_pred_sha = float(np.mean(p_sha))
+    calib_gap = abs(mean_pred_sha - float(m_chall["bad_rate"]))
+
+    mono_chall = _check_bin_monotonicity(sub["p_sha"], y, q=5)
+    mono_champ = _check_bin_monotonicity(sub["p_pri"], y, q=5)
+
+    swap_primary = _compute_swap_set_at_quantile(y, p_pri, p_sha, reject_quantile=swap_quantile)
+    swap_top30 = _compute_swap_set_at_quantile(y, p_pri, p_sha, reject_quantile=0.70)
+
+    return {
+        "horizon": horizon,
+        "horizon_name": f"fpd{horizon}",
+        "mature_count": int(len(sub)),
+        "metrics_challenger": {
+            **m_chall,
+            "mean_pred_prob": round(mean_pred_sha, 5),
+        },
+        "metrics_champion": {
+            **m_champ,
+            "mean_pred_prob": round(float(np.mean(p_pri)), 5),
+        },
+        "ks_lift_vs_champion": round(m_chall["ks"] - m_champ["ks"], 5),
+        "auc_lift_vs_champion": round(m_chall["auc"] - m_champ["auc"], 5),
+        "calibration_gap_challenger": round(calib_gap, 5),
+        "monotonicity_challenger": mono_chall,
+        "monotonicity_champion": mono_champ,
+        "swap_set_primary": swap_primary,
+        "swap_set_top30": swap_top30,
+    }
+
+
+def evaluate_vintage_monitor_frame(
+    profile: CardProfile,
+    version: str,
+    baseline: dict[str, Any],
+    joined_df: pd.DataFrame,
+    recent_daily_records: list[dict[str, Any]] | None = None,
+    horizons: tuple[int, ...] | list[int] = (1, 7, 15),
+    as_of_date: date | None = None,
+    run_id: str | None = None,
+    write_artifacts: bool = True,
+    write_ledger: bool = True,
+) -> dict[str, Any]:
+    """纯内存评估成熟放款 Vintage 表现与 Shadow -> Canary 20% 晋级裁判。
+
+    裁判规则：
+    1. 近 7 日存在任一 `monitor-daily` RED 记录 -> `BLOCK_BY_DAILY_RED`（`RED`, 退出码 2）；
+    2. `fpd7` 与 `fpd15` 成熟样本均 `< min_mature_samples` -> `HOLD_INSUFFICIENT_SAMPLE`（`GREEN`, 退出码 0, `ready_to_promote=False`）；
+    3. 达标主窗口满足：`ks_lift >= min_ks_lift` 且 `swap_out_bad_rate > swap_in_bad_rate` 且无反转且 `calib_gap <= max_calibration_gap`
+       -> `PROMOTE_TO_CANARY_20`（`fpd15` 与 `fpd7` 均达标通过）或 `PROMOTE_TO_CANARY_20_PROVISIONAL`（仅 `fpd7` 达标通过）；
+    4. 达标主窗口显著恶化（`ks_lift <= max_ks_drop` 或 `swap_out_bad_rate < swap_in_bad_rate - 0.02`）-> `REJECT_PROMOTE`（`RED`, 退出码 2）；
+    5. 其余观察期表现 -> `HOLD_OBSERVE`（`YELLOW`, 退出码 1）。
+    """
+    resolved_run_id = run_id or f"vintage_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
+    ref_date = as_of_date or date.today()
+    mon_cfg = profile.monitor_config
+    vth = dict(mon_cfg.get("vintage_thresholds", {}))
+
+    min_samples = int(vth.get("min_mature_samples", 300))
+    min_ks_lift = float(vth.get("min_ks_lift_vs_champion", 0.01))
+    max_ks_drop = float(vth.get("max_ks_drop_vs_champion", -0.01))
+    swap_quantile = float(vth.get("swap_cutoff_quantile", 0.80))
+    max_calib_gap = float(vth.get("max_calibration_gap", 0.08))
+    canary_pct = int(vth.get("canary_target_pct", 20))
+
+    # Step 1: 逐个窗口执行严格成熟过滤与同源对比
+    horizon_results: dict[str, dict[str, Any]] = {}
+    if joined_df.empty:
+        for h in horizons:
+            horizon_results[f"fpd{h}"] = {
+                "horizon": int(h),
+                "horizon_name": f"fpd{h}",
+                "mature_count": 0,
+                "metrics_challenger": None,
+                "metrics_champion": None,
+                "ks_lift_vs_champion": None,
+                "auc_lift_vs_champion": None,
+                "calibration_gap_challenger": None,
+                "monotonicity_challenger": {"bins": [], "inverted": False, "top_minus_bottom": None},
+                "monotonicity_champion": {"bins": [], "inverted": False, "top_minus_bottom": None},
+                "swap_set_primary": None,
+                "swap_set_top30": None,
+            }
+    else:
+        for h in horizons:
+            res_h = _evaluate_single_horizon(
+                joined_df,
+                horizon=int(h),
+                as_of_date=ref_date,
+                swap_quantile=swap_quantile,
+            )
+            horizon_results[f"fpd{h}"] = res_h
+
+    # Step 2: 检查近 7 天 daily 账本是否存在未解除的 RED 工程/漂移告警
+    daily_red_runs: list[str] = []
+    if recent_daily_records:
+        cutoff_dt = datetime.now(UTC) - timedelta(days=7)
+        for rec in recent_daily_records:
+            if rec.get("command") != "monitor-daily":
+                continue
+            ts_raw = rec.get("timestamp")
+            include = True
+            if isinstance(ts_raw, str) and ts_raw:
+                try:
+                    ts_dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                    if ts_dt.tzinfo is None:
+                        ts_dt = ts_dt.replace(tzinfo=UTC)
+                    include = ts_dt >= cutoff_dt
+                except ValueError:
+                    include = True
+            if include and rec.get("status") == "RED":
+                daily_red_runs.append(str(rec.get("run_id", "unknown")))
+
+    # Step 3: 确定性晋级裁判（FPD15 正式考核 + FPD7 快速参考双轨）
+    def _judge_horizon(h_res: dict[str, Any]) -> tuple[str, list[str]]:
+        reasons: list[str] = []
+        ks_lift = h_res.get("ks_lift_vs_champion")
+        calib = h_res.get("calibration_gap_challenger")
+        mono_inv = bool((h_res.get("monotonicity_challenger") or {}).get("inverted", False))
+        swap = h_res.get("swap_set_primary") or {}
+        in_br = swap.get("swap_in_bad_rate")
+        out_br = swap.get("swap_out_bad_rate")
+
+        if ks_lift is not None and ks_lift <= max_ks_drop:
+            reasons.append(f"KS 劣化 {ks_lift:+.4f} <= {max_ks_drop:+.4f}")
+            return "REJECT", reasons
+        if in_br is not None and out_br is not None and out_br < (in_br - 0.02):
+            reasons.append(f"Swap-Out 坏账率 ({out_br:.2%}) 显著低于 Swap-In ({in_br:.2%})")
+            return "REJECT", reasons
+
+        pass_flags = True
+        if ks_lift is None or ks_lift < min_ks_lift:
+            pass_flags = False
+            reasons.append(f"KS Lift={ks_lift} 未达 {min_ks_lift:+.4f}")
+        if in_br is not None and out_br is not None and out_br <= in_br:
+            pass_flags = False
+            reasons.append(f"Swap-Out ({out_br:.2%}) 未高于 Swap-In ({in_br:.2%})")
+        if mono_inv:
+            pass_flags = False
+            reasons.append("挑战者 5 分箱坏账率存在严重反转")
+        if calib is not None and calib > max_calib_gap:
+            pass_flags = False
+            reasons.append(f"校准偏差 {calib:.4f} > {max_calib_gap:.4f}")
+        return ("PASS" if pass_flags else "OBSERVE"), reasons
+
+    fpd7 = horizon_results.get("fpd7", {"mature_count": 0})
+    fpd15 = horizon_results.get("fpd15", {"mature_count": 0})
+    fpd7_ready = int(fpd7.get("mature_count", 0)) >= min_samples
+    fpd15_ready = int(fpd15.get("mature_count", 0)) >= min_samples
+
+    decision = "HOLD_INSUFFICIENT_SAMPLE"
+    overall_status = "GREEN"
+    ready_to_promote = False
+    decision_reasons: list[str] = []
+    canary_action_patch: dict[str, Any] | None = None
+
+    if daily_red_runs:
+        decision = "BLOCK_BY_DAILY_RED"
+        overall_status = "RED"
+        decision_reasons.append(f"近 7 天存在 monitor-daily RED 告警（{', '.join(daily_red_runs)}），禁止放量")
+    elif not fpd7_ready and not fpd15_ready:
+        decision = "HOLD_INSUFFICIENT_SAMPLE"
+        overall_status = "GREEN"
+        decision_reasons.append(
+            f"成熟样本未满门槛（FPD7={fpd7.get('mature_count', 0)}, FPD15={fpd15.get('mature_count', 0)} < {min_samples}），继续累积"
+        )
+    else:
+        verdict_15, reasons_15 = _judge_horizon(fpd15) if fpd15_ready else ("NA", [])
+        verdict_7, reasons_7 = _judge_horizon(fpd7) if fpd7_ready else ("NA", [])
+
+        if verdict_15 == "REJECT" or verdict_7 == "REJECT":
+            decision = "REJECT_PROMOTE"
+            overall_status = "RED"
+            decision_reasons.extend(reasons_15 + reasons_7)
+        elif fpd15_ready and verdict_15 == "PASS" and (not fpd7_ready or verdict_7 == "PASS"):
+            decision = f"PROMOTE_TO_CANARY_{canary_pct}"
+            overall_status = "GREEN"
+            ready_to_promote = True
+            decision_reasons.append("FPD15（及 FPD7）全部满足 KS Lift、Swap-Set、单调性与校准门禁")
+        elif not fpd15_ready and fpd7_ready and verdict_7 == "PASS":
+            decision = f"PROMOTE_TO_CANARY_{canary_pct}_PROVISIONAL"
+            overall_status = "GREEN"
+            ready_to_promote = True
+            decision_reasons.append(f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过全部放量门禁（FPD15 尚在累积中，可先开临时灰度）")
+        else:
+            decision = "HOLD_OBSERVE"
+            overall_status = "YELLOW"
+            decision_reasons.extend(reasons_15 + reasons_7)
+
+    if ready_to_promote:
+        canary_action_patch = {
+            "approval_required": True,
+            "note": "仅建议配置，需人工确认后在 scorecard-ng 运行环境生效，严禁自动切流",
+            "env_patch": {
+                "NG_A_CARD_ROLLOUT_MODE": "canary",
+                "NG_A_CARD_CANARY_PCT": canary_pct,
+                "NG_A_CARD_SALT": "ng_a_credit_salt_2026",
+            },
+        }
+
+    exit_code = STATUS_TO_EXIT_CODE[overall_status]
+    report: dict[str, Any] = {
+        "passed": overall_status == "GREEN",
+        "status": overall_status,
+        "exit_code": exit_code,
+        "run_id": resolved_run_id,
+        "card_id": profile.card_id,
+        "version": version,
+        "champion_version": str(profile.raw.get("champion", {}).get("version", "")),
+        "as_of_date": ref_date.isoformat(),
+        "total_joined_loans": int(len(joined_df)),
+        "oot_reference_metrics": baseline.get("oot_reference_metrics", {}),
+        "horizons": horizon_results,
+        "daily_red_blockers": daily_red_runs,
+        "rollout_decision": decision,
+        "ready_to_promote": ready_to_promote,
+        "decision_reasons": decision_reasons,
+        "canary_action_patch": canary_action_patch,
+    }
+
+    if write_artifacts:
+        out_dir = profile.tmp_root / "monitor" / profile.scoped_dir_name(version) / resolved_run_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        report_path = out_dir / "vintage_report.json"
+        report["report_path"] = str(report_path)
+
+        # 落盘脱敏样本切片供 monitor-diagnose 进行渠道切片与单调曲线绘制
+        if not joined_df.empty:
+            snap = joined_df.copy()
+            if "bvn_no" in snap.columns:
+                snap["bvn_masked"] = snap["bvn_no"].map(mask_bvn)
+                snap = snap.drop(columns=["bvn_no"])
+            due_dates = pd.to_datetime(snap["first_must_refund_time"], errors="coerce").dt.date
+            overdue = pd.to_numeric(snap["overdue_days"], errors="coerce").fillna(0.0)
+            for h in horizons:
+                hi = int(h)
+                snap[f"mature_fpd{hi}"] = (due_dates.notna() & ((due_dates + timedelta(days=hi)) < ref_date)).astype(int)
+                snap[f"label_fpd{hi}"] = (overdue >= hi).astype(int)
+            samples_path = out_dir / "vintage_samples.parquet"
+            snap.to_parquet(samples_path, index=False)
+            report["samples_path"] = str(samples_path)
+
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if write_ledger:
+        ledger_path = append_monitor_ledger(
+            profile,
+            {
+                "run_id": resolved_run_id,
+                "command": "monitor-vintage",
+                "version": version,
+                "status": overall_status,
+                "exit_code": exit_code,
+                "summary": {
+                    "rollout_decision": decision,
+                    "ready_to_promote": ready_to_promote,
+                    "fpd7_n": fpd7.get("mature_count", 0),
+                    "fpd7_ks_lift": fpd7.get("ks_lift_vs_champion"),
+                    "fpd15_n": fpd15.get("mature_count", 0),
+                    "fpd15_ks_lift": fpd15.get("ks_lift_vs_champion"),
+                },
+            },
+        )
+        report["ledger_path"] = str(ledger_path)
+
+    return report
+
+
+def run_vintage_monitor(
+    profile: CardProfile,
+    version: str,
+    env: str,
+    since: str | None = None,
+    until: str | None = None,
+    horizons: tuple[int, ...] | list[int] = (1, 7, 15),
+    baseline_path: Path | None = None,
+    run_id: str | None = None,
+    as_of_date: date | None = None,
+    conn: Any | None = None,
+) -> dict[str, Any]:
+    """端到端执行成熟放款表现评估与 Shadow -> Canary 放量裁判。"""
+    baseline = load_monitor_baseline(profile, version, baseline_path=baseline_path)
+    joined_df = fetch_shadow_vintage_bundle(
+        profile=profile,
+        version=version,
+        env=env,
+        since=since,
+        until=until,
+        conn=conn,
+    )
+    recent_daily = load_monitor_ledger(profile, version=version, command="monitor-daily", limit=30)
+    report = evaluate_vintage_monitor_frame(
+        profile=profile,
+        version=version,
+        baseline=baseline,
+        joined_df=joined_df,
+        recent_daily_records=recent_daily,
+        horizons=horizons,
+        as_of_date=as_of_date,
+        run_id=run_id,
+    )
+    report["env"] = env
+    return report

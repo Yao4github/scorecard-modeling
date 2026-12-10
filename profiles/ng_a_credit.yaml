@@ -205,3 +205,33 @@ stop_conditions:
   patience: 5
   same_error_limit: 3
   max_candidates_per_round: 3
+
+monitor:
+  shadow_log_table: rcp_risk_score_shadow_log
+  primary_score_table: rcp_risk_score
+  credit_result_table: rcp_product_credit
+  order_table: order_apply
+  attribution_table: user_install_attribution
+  default_challenger_version: ng_a_credit_track_a_v1
+  daily_thresholds:
+    min_shadow_coverage_green: 0.98
+    min_shadow_coverage_yellow: 0.95
+    max_latency_p99_ms_green: 300.0
+    max_latency_p99_ms_yellow: 500.0
+    max_null_or_const_rate_green: 0.005
+    max_null_or_const_rate_red: 0.02
+    max_score_psi_green: 0.10
+    max_score_psi_red: 0.25
+    max_feature_csi_yellow: 0.15
+    max_feature_csi_red: 0.25
+    max_missing_delta_yellow: 0.10
+    max_parity_prob_diff: 0.0001
+  vintage_thresholds:
+    horizons: [1, 7, 15]
+    primary_promotion_horizons: [7, 15]
+    min_mature_samples: 300
+    min_ks_lift_vs_champion: 0.01
+    max_ks_drop_vs_champion: -0.01
+    swap_cutoff_quantile: 0.80
+    max_calibration_gap: 0.08
+    canary_target_pct: 20

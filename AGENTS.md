@@ -1,6 +1,6 @@
 # `scorecard-modeling` 离线评分卡建模工作台规范
 
-本工程是独立于在线推理服务（`../scorecard-ng/`）的离线评分卡建模工作台，**零 LLM SDK 依赖**，采用 **Loop Engineering 四层护栏 + 分阶段双环（Feature Loop / Modeling Loop）** 架构，由外部 Coding Agent（Maker / Critic 分离）通过标准 CLI 驱动执行。
+本工程是独立于在线推理服务（`../scorecard-ng/`）的离线评分卡建模工作台，**零 LLM SDK 依赖**，采用 **Loop Engineering 四层护栏 + 分阶段三环（Feature Loop / Modeling Loop / Monitoring Loop）** 架构，由外部 Coding Agent（Maker / Critic 分离）通过标准 CLI 驱动执行。
 
 ---
 
@@ -58,7 +58,15 @@
 9. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
    - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
 9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20] [--skip-trace-gate]`
-   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：解封前默认强制校验真实 `tmp/traces/<card_id>_trace.jsonl`（须有 `pit-lint` PASS、目标 `meta_path` 的最新 `critic-check` PASS 且开发期零 OOT 访问；紧急排查需显式传 `--skip-trace-gate`），随后评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
+   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：解封前默认强制校验真实 `tmp/traces/<card_id>_trace.jsonl`（须有 `pit-lint` PASS、目标 `meta_path` 的最新 `critic-check` PASS 且开发期零 OOT 访问；紧急排查需显式传 `--skip-trace-gate`），随后评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`monitor_baseline.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
+10. `uv run sc-model monitor-baseline --profile <card> --version <ver> [--dataset <file> | --dataset-dir <dir>]`
+    - **Monitoring Loop 基线补建**：为已发布版本回填生成 `monitor_baseline.json`（固定 OOT 10 分箱边界、特征 CSI 基线与中文特征分基线，新版本在 `release-oot` 时自动导出）。
+11. `uv run sc-model monitor-daily --profile <card> --version <ver> --env <test|prod> [--since <dt>] [--window-days 7] [--parity-samples 100]`
+    - **Monitoring Loop（T+1 无标签巡检）**：只读核查 `rcp_risk_score_shadow_log` 写入覆盖率、P99 延迟、空值/常数输出、Score PSI、中文特征分贡献 PSI、抽样 CRC Online Parity 与原始特征 CSI；返回退出码 `0=GREEN / 1=YELLOW / 2=RED` 并追加入账 `runs/<scoped_card_id>_monitor_ledger.jsonl`。
+12. `uv run sc-model monitor-vintage --profile <card> --version <ver> --env <test|prod> [--since <dt>] [--horizons 1,7,15]`
+    - **Monitoring Loop（成熟放款表现与灰度晋级裁判）**：严格按 `first_must_refund_time + horizon < 当前日期` 过滤成熟订单，同源评估主/影 `KS / AUC / 5 分箱单调性 / 校准偏差 / Swap-Set`，并结合近 7 日 `monitor-daily` 输出确定性放量裁判（`HOLD_*` / `PROMOTE_TO_CANARY_20*` / `REJECT_PROMOTE` / `BLOCK_BY_DAILY_RED`），仅输出建议补丁，严禁自动切流。
+13. `uv run sc-model monitor-diagnose --profile <card> --version <ver> --run-id <id>`
+    - **Monitoring Loop（异常归因与 Critic 审图包）**：`YELLOW/RED` 时生成 4 张非交互诊断图并做根因三分类（`ENGINEERING_INCIDENT` / `TRAFFIC_MIX_SHIFT` / `MODEL_DECAY`），按 `.agents/skills/scorecard-monitor-critic/SKILL.md` 移交独立只读子代理审图，仅 `MODEL_DECAY` 允许输出 `retrain_brief.json`。
 
 ---
 
