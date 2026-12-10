@@ -1,0 +1,129 @@
+recipe_id: ng_a_credit_track_b_fusion
+country: NG
+tenant_id: 9
+anchor_type: credit_granting
+description: 'Track B: CRC + Pre-Credit Multi-Domain Fusion (NetEase/KYC/Location/Attribution/CoDebt,
+  zero Mono/Liveness).'
+selection_summary:
+  track: B_fusion
+  n_features: 13
+  final_cv_step:
+    step: 13
+    added: overdue_account_rate
+    delta: -0.002043
+    composite: 0.112141
+    gam_cv_ks: 0.13276
+    gam_cv_auc: 0.56746
+    d2_cv_ks: 0.15385
+    d2_cv_auc: 0.58064
+    max_gain_share: 0.2067
+numeric_features:
+- name: non_performing_rate
+  cn_name: 不良账户占比
+  lineage: rcp_crc_summary_of_performance.account_status
+  coverage: 0.9843
+  iv_dev: 0.02088
+  psi_early_recent: 0.0327
+  risk_direction: +
+  monotone_constraint: 1
+- name: d4_is_male
+  cn_name: 是否男性(KYC)
+  lineage: user_info.*, user_loan_info.*, radar_bvn_info_v2.*, user_bvn_modify_info.*
+  coverage: 0.999
+  iv_dev: 0.02044
+  psi_early_recent: 0.0
+  risk_direction: +
+  monotone_constraint: 1
+- name: crc_new_active_gt0_to_total_ratio
+  cn_name: 余额大于0在贷账户占总授信比
+  lineage: rcp_crc_summary_of_performance.current_balance, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.01964
+  psi_early_recent: 0.057
+  risk_direction: +
+  monotone_constraint: 1
+- name: feat_closed_to_total_ratio
+  cn_name: 结清账户比率
+  lineage: rcp_crc_closed_accounts.id, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.02206
+  psi_early_recent: 0.0912
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: days_since_latest_inquiry
+  cn_name: 距最近一次征信查询天数
+  lineage: rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time
+  coverage: 0.9843
+  iv_dev: 0.01286
+  psi_early_recent: 0.0134
+  risk_direction: +
+  monotone_constraint: 1
+- name: crc_new_inquiry_3m_cnt
+  cn_name: 近3个月征信查询次数
+  lineage: rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time
+  coverage: 0.9843
+  iv_dev: 0.03793
+  psi_early_recent: 0.075
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: d3_credit_hour
+  cn_name: 授信小时(0-23)
+  lineage: user_install_attribution.*, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.01565
+  psi_early_recent: 0.0092
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: feat_arrears_days_spread
+  cn_name: 逾期天数离散度
+  lineage: rcp_crc_credit_facility_history24.days_in_arrears
+  coverage: 0.9843
+  iv_dev: 0.02537
+  psi_early_recent: 0.0198
+  risk_direction: +
+  monotone_constraint: 1
+- name: crc_new_max_facility_overdue_amt
+  cn_name: crc_new_max_facility_overdue_amt
+  lineage: rcp_crc_report.*, rcp_crc_summary_of_performance.*
+  coverage: 0.9843
+  iv_dev: 0.01302
+  psi_early_recent: 0.026
+  risk_direction: +
+  monotone_constraint: 1
+- name: crc_new_non_perf_to_active_ratio
+  cn_name: 不良账户占在贷余额户数比
+  lineage: rcp_crc_classification_prod_type.non_performing, rcp_crc_summary_of_performance.current_balance
+  coverage: 0.9843
+  iv_dev: 0.00958
+  psi_early_recent: 0.0364
+  risk_direction: +
+  monotone_constraint: 1
+- name: overdue_account_rate
+  cn_name: 逾期账户占比
+  lineage: rcp_crc_summary_of_performance.overdue_amount
+  coverage: 0.9843
+  iv_dev: 0.01411
+  psi_early_recent: 0.0307
+  risk_direction: +
+  monotone_constraint: 1
+woe_categorical_features:
+- name: woe_cat_nd_os_major
+  raw_col: cat_nd_os_major
+  cn_name: Android系统版本WoE
+  lineage: netease_device_risk_check_result.*, user_location_record.*
+  smoothing: 25.0
+  min_count: 20
+  iv_dev: 0.02144
+  psi_early_recent: 0.0141
+  risk_direction: +
+  monotone_constraint: 1
+- name: woe_cat_nd_network_type
+  raw_col: cat_nd_network_type
+  cn_name: 网络接入类型WoE
+  lineage: netease_device_risk_check_result.*, user_location_record.*
+  smoothing: 25.0
+  min_count: 20
+  iv_dev: 0.01086
+  psi_early_recent: 0.0009
+  risk_direction: +
+  monotone_constraint: 1

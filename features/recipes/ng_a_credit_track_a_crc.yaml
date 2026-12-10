@@ -1,0 +1,99 @@
+recipe_id: ng_a_credit_track_a_crc
+country: NG
+tenant_id: 9
+anchor_type: credit_granting
+description: 'Track A: Pure CRC Tier-1 Upgrade (zero backend changes required).'
+selection_summary:
+  track: A_pure_crc
+  n_features: 10
+  final_cv_step:
+    step: 10
+    added: credit_usage_rate
+    delta: -0.000265
+    composite: 0.095948
+    gam_cv_ks: 0.10982
+    gam_cv_auc: 0.55766
+    d2_cv_ks: 0.13551
+    d2_cv_auc: 0.56893
+    max_gain_share: 0.2709
+numeric_features:
+- name: non_performing_rate
+  cn_name: 不良账户占比
+  lineage: rcp_crc_summary_of_performance.account_status
+  coverage: 0.9843
+  iv_dev: 0.02088
+  psi_early_recent: 0.0327
+  risk_direction: +
+  monotone_constraint: 1
+- name: performing_facilities
+  cn_name: 正常履约授信笔数
+  lineage: rcp_crc_classification_prod_type.performing
+  coverage: 0.9843
+  iv_dev: 0.02093
+  psi_early_recent: 0.131
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: gender
+  cn_name: 性别
+  lineage: user_info.gender, rcp_crc_report.gender
+  coverage: 0.9843
+  iv_dev: 0.00928
+  psi_early_recent: 0.0
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: feat_secured_to_total_ratio
+  cn_name: 担保账户占总授信比
+  lineage: rcp_crc_summary_of_performance.security_coverage, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.01813
+  psi_early_recent: 0.097
+  risk_direction: +
+  monotone_constraint: 1
+- name: feat_closed_to_total_ratio
+  cn_name: 结清账户比率
+  lineage: rcp_crc_closed_accounts.id, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.02206
+  psi_early_recent: 0.0912
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: crc_new_inquiry_3m_cnt
+  cn_name: 近3个月征信查询次数
+  lineage: rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time
+  coverage: 0.9843
+  iv_dev: 0.03793
+  psi_early_recent: 0.075
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: days_since_latest_inquiry
+  cn_name: 距最近一次征信查询天数
+  lineage: rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time
+  coverage: 0.9843
+  iv_dev: 0.01286
+  psi_early_recent: 0.0134
+  risk_direction: +
+  monotone_constraint: 1
+- name: crc_new_active_gt0_to_total_ratio
+  cn_name: 余额大于0在贷账户占总授信比
+  lineage: rcp_crc_summary_of_performance.current_balance, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.01964
+  psi_early_recent: 0.057
+  risk_direction: +
+  monotone_constraint: 1
+- name: crc_new_non_perf_to_active_ratio
+  cn_name: 不良账户占在贷余额户数比
+  lineage: rcp_crc_classification_prod_type.non_performing, rcp_crc_summary_of_performance.current_balance
+  coverage: 0.9843
+  iv_dev: 0.00958
+  psi_early_recent: 0.0364
+  risk_direction: +
+  monotone_constraint: 1
+- name: credit_usage_rate
+  cn_name: 征信额度使用率
+  lineage: rcp_crc_summary_of_performance.current_balance, rcp_crc_summary_of_performance.credit_limit
+  coverage: 0.9843
+  iv_dev: 0.01249
+  psi_early_recent: 0.041
+  risk_direction: +
+  monotone_constraint: 1

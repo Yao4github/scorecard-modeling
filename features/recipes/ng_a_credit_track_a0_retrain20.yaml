@@ -1,0 +1,170 @@
+recipe_id: ng_a_credit_track_a0_retrain20
+country: NG
+tenant_id: 9
+anchor_type: credit_granting
+description: 'Track A0 Control: Retrain existing a_ng_modelv2 20 CRC features on post-2026-09
+  Dev cohort.'
+selection_summary:
+  track: A0
+  n_features: 20
+numeric_features:
+- name: feat_no_legal_action_rate
+  cn_name: 无诉讼账户比率
+  lineage: rcp_crc_summary_of_performance.legal_action, rcp_crc_closed_accounts.id
+  coverage: 0.9843
+  iv_dev: 0.00392
+  psi_early_recent: 0.0033
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_avg_current_balance
+  cn_name: 平均当前余额
+  lineage: rcp_crc_summary_of_performance.current_balance
+  coverage: 0.9843
+  iv_dev: 0.01326
+  psi_early_recent: 0.0503
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: feat_closed_to_total_ratio
+  cn_name: 结清账户比率
+  lineage: rcp_crc_closed_accounts.id, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.02206
+  psi_early_recent: 0.0912
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_max_of_days_in_arrears_cal
+  cn_name: 最大逾期天数
+  lineage: rcp_crc_credit_facility_history24.days_in_arrears
+  coverage: 0.9843
+  iv_dev: 0.02142
+  psi_early_recent: 0.0308
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: age
+  cn_name: 年龄
+  lineage: user_info.birthday, rcp_crc_report.create_time
+  coverage: 0.9843
+  iv_dev: 0.01323
+  psi_early_recent: 0.3251
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_avg_credit_limit
+  cn_name: 平均授信额度
+  lineage: rcp_crc_summary_of_performance.credit_limit
+  coverage: 0.9843
+  iv_dev: 0.00785
+  psi_early_recent: 0.0637
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: feat_performing_to_facilities_ratio
+  cn_name: 正常履约授信比率
+  lineage: rcp_crc_classification_prod_type.performing, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.01635
+  psi_early_recent: 0.1179
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_total_credit_limit
+  cn_name: 总授信额度
+  lineage: rcp_crc_summary_of_performance.credit_limit
+  coverage: 0.9843
+  iv_dev: 0.01173
+  psi_early_recent: 0.0583
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: gender
+  cn_name: 性别
+  lineage: user_info.gender, rcp_crc_report.gender
+  coverage: 0.9843
+  iv_dev: 0.00928
+  psi_early_recent: 0.0
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: feat_arrears_days_spread
+  cn_name: 逾期天数离散度
+  lineage: rcp_crc_credit_facility_history24.days_in_arrears
+  coverage: 0.9843
+  iv_dev: 0.02537
+  psi_early_recent: 0.0198
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_single_institution_concentration
+  cn_name: 单一机构集中度
+  lineage: rcp_crc_summary_of_performance.institution_name
+  coverage: 0.9843
+  iv_dev: 0.01186
+  psi_early_recent: 0.0468
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: feat_secured_to_total_ratio
+  cn_name: 担保账户占总授信比
+  lineage: rcp_crc_summary_of_performance.security_coverage, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.01813
+  psi_early_recent: 0.097
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: exp_healthy_margin
+  cn_name: 健康资产净额
+  lineage: rcp_crc_classification_ins_type.performing, rcp_crc_classification_ins_type.non_performing
+  coverage: 0.9843
+  iv_dev: 0.0074
+  psi_early_recent: 0.0431
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: feat_performing_asset_to_total_ratio
+  cn_name: 正常资产占总资产比
+  lineage: rcp_crc_classification_ins_type.performing, rcp_crc_classification_ins_type.total
+  coverage: 0.9843
+  iv_dev: 0.01285
+  psi_early_recent: 0.0336
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: feat_secured_to_active_ratio
+  cn_name: 担保账户占在贷比
+  lineage: rcp_crc_summary_of_performance.security_coverage, rcp_crc_summary_of_performance.account_status
+  coverage: 0.9843
+  iv_dev: 0.0069
+  psi_early_recent: 0.0872
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_security_coverage_rate
+  cn_name: 担保覆盖率
+  lineage: rcp_crc_summary_of_performance.security_coverage
+  coverage: 0.9843
+  iv_dev: 0.00755
+  psi_early_recent: 0.0832
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: exp_address_change_density
+  cn_name: 地址变更密度
+  lineage: rcp_crc_address_history.update_date
+  coverage: 0.9843
+  iv_dev: 0.0142
+  psi_early_recent: 0.0615
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_total_address_changes
+  cn_name: 地址变更总数
+  lineage: rcp_crc_address_history.update_date
+  coverage: 0.9843
+  iv_dev: 0.00662
+  psi_early_recent: 0.3549
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_performing_facilities_ratio
+  cn_name: 正常还款账户占比
+  lineage: rcp_crc_classification_prod_type.performing, rcp_crc_classification_prod_type.total
+  coverage: 0.9843
+  iv_dev: 0.03326
+  psi_early_recent: 0.1157
+  risk_direction: '0'
+  monotone_constraint: 0
+- name: crc_non_performing_facilities
+  cn_name: 不良授信笔数
+  lineage: rcp_crc_classification_prod_type.non_performing
+  coverage: 0.9843
+  iv_dev: 0.00813
+  psi_early_recent: 0.0312
+  risk_direction: '0'
+  monotone_constraint: 0

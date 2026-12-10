@@ -12,6 +12,7 @@ import pandas as pd
 
 from features.ng_a_transforms import NG_A_BASELINE_20_FEATURES, apply_ng_a_features
 from sc_modeling.config import CardProfile
+from sc_modeling.critic.plot_diagnostics import _apply_frozen_woe_maps
 from sc_modeling.gates.feature_quality import compute_psi
 from sc_modeling.gates.keep_drop_oracle import compute_metrics, score_champion_model
 from sc_modeling.gates.parity_gate import load_online_predictor_module, verify_model_parity
@@ -19,6 +20,34 @@ from sc_modeling.harness.trace_logger import check_release_trace_gate
 from sc_modeling.loop.auto_fe_loop import _build_baseline_matrix, _load_domain_frames
 from sc_modeling.primitives.recipe_engine import execute_recipe, load_recipe
 from sc_modeling.release.bundle_exporter import export_production_bundle
+
+
+def _resolve_release_feature_matrix(
+    raw_df: pd.DataFrame,
+    features: list[str],
+    meta: dict[str, Any],
+) -> pd.DataFrame:
+    """解析单表发版特征矩阵：优先应用冻结 `woe_maps` 并直取已落盘数值列，缺失时再回退 `apply_ng_a_features`。"""
+    work_df = raw_df.copy()
+    missing = [f for f in features if f not in work_df.columns]
+
+    # Step 1: 若模型包含折内 WoE 类别特征，优先使用已冻结的 woe_maps 离线编码
+    if missing and meta.get("woe_maps"):
+        woe_df = _apply_frozen_woe_maps(work_df, missing, meta["woe_maps"], recipe_path=None)
+        for col in woe_df.columns:
+            work_df[col] = woe_df[col]
+        missing = [f for f in features if f not in work_df.columns]
+
+    # Step 2: 若全部入模特征均已就绪，直接转换为 float64；否则按原有 CRC 逻辑补齐衍生列
+    if not missing:
+        return work_df[features].apply(pd.to_numeric, errors="coerce").astype("float64")
+
+    extra_cands = [f for f in missing if f not in NG_A_BASELINE_20_FEATURES]
+    nga_df = apply_ng_a_features(work_df, candidate_names=extra_cands)
+    for col in nga_df.columns:
+        if col not in work_df.columns:
+            work_df[col] = nga_df[col]
+    return work_df[features].apply(pd.to_numeric, errors="coerce").astype("float64")
 
 
 def release_on_locked_oot(
@@ -48,16 +77,22 @@ def release_on_locked_oot(
     label_col = str(profile.schema_contract.get("label_col", "label_bad"))
 
     sorted_df = df.sort_values(time_col, kind="mergesort").reset_index(drop=True)
-    oot_start = int(vault["oot_row_start"])
-    dev_df = sorted_df.iloc[:oot_start].copy()
-    oot_df = sorted_df.iloc[oot_start:].copy()
+    # 优先使用 Locked OOT 保险库中登记的精确 order_id 集合，确保与 Dev 切分完全一致
+    oot_ids = set(vault.get("oot_order_ids", []))
+    if "order_id" in sorted_df.columns and oot_ids:
+        oot_mask = sorted_df["order_id"].isin(oot_ids)
+        dev_df = sorted_df[~oot_mask].copy().reset_index(drop=True)
+        oot_df = sorted_df[oot_mask].copy().reset_index(drop=True)
+    else:
+        oot_start = int(vault["oot_row_start"])
+        dev_df = sorted_df.iloc[:oot_start].copy()
+        oot_df = sorted_df.iloc[oot_start:].copy()
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     features = list(meta["features"])
-    extra_cands = [f for f in features if f not in NG_A_BASELINE_20_FEATURES]
 
-    x_dev = apply_ng_a_features(dev_df, candidate_names=extra_cands)[features]
-    x_oot = apply_ng_a_features(oot_df, candidate_names=extra_cands)[features]
+    x_dev = _resolve_release_feature_matrix(dev_df, features, meta)
+    x_oot = _resolve_release_feature_matrix(oot_df, features, meta)
     y_oot = oot_df[label_col].to_numpy(dtype=np.int64)
 
     online_mod = load_online_predictor_module(profile.predictor_path)
@@ -74,7 +109,10 @@ def release_on_locked_oot(
     if meta.get("target_polarity") == "good_is_1":
         p_dev = 1.0 - p_dev
 
-    p_champ_oot = score_champion_model(apply_ng_a_features(oot_df), profile)
+    if all(f in oot_df.columns for f in NG_A_BASELINE_20_FEATURES):
+        p_champ_oot = score_champion_model(oot_df[NG_A_BASELINE_20_FEATURES], profile)
+    else:
+        p_champ_oot = score_champion_model(apply_ng_a_features(oot_df), profile)
     oot_metrics_cand = compute_metrics(y_oot, p_oot)
     oot_metrics_champ = compute_metrics(y_oot, p_champ_oot)
     score_psi = compute_psi(pd.Series(p_dev), pd.Series(p_oot))
@@ -150,6 +188,7 @@ def release_on_locked_oot(
         publish_dir=publish_dir,
     )
     report.update(bundle_info)
+    report["parity_passed"] = bool(parity.passed and bundle_info["online_transforms_parity"]["passed"])
     (release_dir / "release_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2),
         encoding="utf-8",
