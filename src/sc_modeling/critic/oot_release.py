@@ -15,6 +15,7 @@ from sc_modeling.config import CardProfile
 from sc_modeling.gates.feature_quality import compute_psi
 from sc_modeling.gates.keep_drop_oracle import compute_metrics, score_champion_model
 from sc_modeling.gates.parity_gate import load_online_predictor_module, verify_model_parity
+from sc_modeling.harness.trace_logger import check_release_trace_gate
 from sc_modeling.loop.auto_fe_loop import _build_baseline_matrix, _load_domain_frames
 from sc_modeling.primitives.recipe_engine import execute_recipe, load_recipe
 from sc_modeling.release.bundle_exporter import export_production_bundle
@@ -26,8 +27,18 @@ def release_on_locked_oot(
     meta_path: Path,
     version: str,
     publish_dir: Path | None = None,
+    enforce_trace_gate: bool = True,
+    trace_path: Path | None = None,
 ) -> dict[str, Any]:
     """Unlock Locked OOT once, evaluate Challenger vs Champion, verify parity, and export bundle."""
+    # 解封 Locked OOT 前强制核验真实 CLI Trace 流程纪律
+    if enforce_trace_gate:
+        trace_gate = check_release_trace_gate(profile=profile, meta_path=meta_path, trace_path=trace_path)
+        if not trace_gate["passed"]:
+            raise PermissionError(f"TRACE_GATE_VIOLATION: {'; '.join(trace_gate['violations'])}")
+    else:
+        trace_gate = {"enforced": False, "overridden": True, "passed": True}
+
     vault_path = profile.tmp_root / "oot_vault" / f"{profile.card_id}_oot_indices.json"
     if not vault_path.exists():
         raise FileNotFoundError(f"OOT vault not found ({vault_path}). Run evaluate first.")
@@ -119,6 +130,7 @@ def release_on_locked_oot(
         },
         "parity_passed": parity.passed,
         "parity_details": parity.to_dict(),
+        "trace_gate": trace_gate,
         "release_dir": str(release_dir),
     }
     (release_dir / "release_report.json").write_text(
@@ -159,8 +171,18 @@ def release_multidomain_on_locked_oot(
     recipe_path: Path | None = None,
     canary_ratio: int = 20,
     publish_dir: Path | None = None,
+    enforce_trace_gate: bool = True,
+    trace_path: Path | None = None,
 ) -> dict[str, Any]:
     """Unlock Locked OOT once for multi-domain auto-fe models and export full production bundle."""
+    # 解封 Locked OOT 前强制核验真实 CLI Trace 流程纪律
+    if enforce_trace_gate:
+        trace_gate = check_release_trace_gate(profile=profile, meta_path=meta_path, trace_path=trace_path)
+        if not trace_gate["passed"]:
+            raise PermissionError(f"TRACE_GATE_VIOLATION: {'; '.join(trace_gate['violations'])}")
+    else:
+        trace_gate = {"enforced": False, "overridden": True, "passed": True}
+
     vault_path = profile.tmp_root / "oot_vault" / f"{profile.card_id}_oot_indices.json"
     if not vault_path.exists():
         raise FileNotFoundError(f"OOT vault not found ({vault_path}). Run auto-fe first.")
@@ -296,6 +318,7 @@ def release_multidomain_on_locked_oot(
         "swap_set": swap_set,
         "parity_passed": bool(parity.passed and bundle_info["online_transforms_parity"]["passed"]),
         "parity_details": parity.to_dict(),
+        "trace_gate": trace_gate,
         "release_dir": str(release_dir),
         **bundle_info,
     }

@@ -34,7 +34,7 @@ from sc_modeling.gates.feature_quality import evaluate_feature_quality
 from sc_modeling.gates.keep_drop_oracle import build_time_splits, evaluate_round
 from sc_modeling.gates.leakage_sentinel import run_gate2_checks
 from sc_modeling.gates.parity_gate import verify_model_parity
-from sc_modeling.harness.trace_logger import record_cli_trace
+from sc_modeling.harness.trace_logger import check_release_trace_gate, record_cli_trace
 from sc_modeling.loop.auto_fe_loop import run_auto_fe_loop
 from sc_modeling.loop.feature_loop import run_multidomain_feature_loop
 from sc_modeling.loop.model_loop import run_model_loop
@@ -183,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
     p_rel.add_argument("--meta-path", required=True)
     p_rel.add_argument("--version", required=True)
     p_rel.add_argument("--publish-dir", default=None)
+    p_rel.add_argument(
+        "--skip-trace-gate",
+        action="store_true",
+        help="Emergency manual override to bypass real CLI trace discipline gate before unlocking Locked OOT",
+    )
 
     args = parser.parse_args(argv)
     profile = load_profile(args.profile)
@@ -195,17 +200,21 @@ def main(argv: list[str] | None = None) -> int:
         for k, v in vars(args).items()
         if k not in ("profile", "command") and v is not None
     }
-    oot_accessed = args.command == "release-oot"
+    oot_accessed_default = args.command == "release-oot"
     try:
         exit_code, trace_summary = _dispatch_command(args, profile)
     except Exception as exc:
+        # 被 TRACE_GATE 拦截未触及 OOT Vault 时，不得误记为 oot_accessed=True
+        err_oot = oot_accessed_default and not (
+            isinstance(exc, PermissionError) and "TRACE_GATE_VIOLATION" in str(exc)
+        )
         record_cli_trace(
             profile=profile,
             command=args.command,
             exit_code=1,
             args_summary=args_summary,
             result_summary={"error": f"{type(exc).__name__}: {exc}"},
-            oot_accessed=oot_accessed,
+            oot_accessed=err_oot,
         )
         raise
 
@@ -215,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         exit_code=exit_code,
         args_summary=args_summary,
         result_summary=trace_summary,
-        oot_accessed=oot_accessed,
+        oot_accessed=oot_accessed_default and bool(trace_summary.get("oot_accessed", True)),
     )
     return exit_code
 
@@ -310,7 +319,11 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
             run_id=args.run_id,
         )
         _print_json(res)
-        return (0 if res["passed"] else 1), {"passed": bool(res.get("passed", False)), "run_id": res.get("run_id")}
+        return (0 if res["passed"] else 1), {
+            "passed": bool(res.get("passed", False)),
+            "run_id": res.get("run_id"),
+            "meta_path": str(Path(res["model_meta_path"]).resolve()) if res.get("model_meta_path") else None,
+        }
 
     if args.command == "auto-fe":
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
@@ -323,7 +336,11 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
             run_id=args.run_id,
         )
         _print_json(res)
-        return (0 if res["passed"] else 1), {"passed": bool(res.get("passed", False)), "run_id": res.get("run_id")}
+        return (0 if res["passed"] else 1), {
+            "passed": bool(res.get("passed", False)),
+            "run_id": res.get("run_id"),
+            "meta_path": str(Path(res["model_meta_path"]).resolve()) if res.get("model_meta_path") else None,
+        }
 
     if args.command == "model-loop":
         ds_path = Path(args.dataset).resolve() if args.dataset else None
@@ -356,6 +373,7 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
             "champion_family": res["champion_family"],
             "gate2_passed": bool(res["gate2_sentinel"]["passed"]),
             "gate5_passed": bool(res["gate5_parity"]["passed"]),
+            "meta_path": str(Path(res["artifacts"]["model_meta_path"]).resolve()),
         }
 
     if args.command == "pit-lint":
@@ -413,6 +431,7 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
         return (0 if res["decision"] in ("KEEP", "BASELINE") else 1), {
             "decision": res["decision"],
             "run_id": res["run_id"],
+            "meta_path": str(Path(res["artifacts"]["model_meta_path"]).resolve()),
         }
 
     if args.command == "diagnose":
@@ -440,9 +459,10 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
                 ds_path = profile.default_dataset_path
         rec = Path(args.recipe).resolve() if args.recipe else None
         rep = Path(args.report_path).resolve() if args.report_path else None
+        meta_resolved = Path(args.meta_path).resolve()
         res = run_critic_check(
             profile=profile,
-            meta_path=Path(args.meta_path).resolve(),
+            meta_path=meta_resolved,
             run_id=args.run_id,
             dataset_path=ds_path,
             dataset_dir=ds_dir,
@@ -454,6 +474,7 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
             "passed": bool(res["passed"]),
             "verdict": res["verdict"],
             "run_id": args.run_id,
+            "meta_path": str(meta_resolved),
         }
 
     if args.command == "score-harness":
@@ -493,29 +514,59 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
         return (0 if res.passed else 1), {"passed": bool(res.passed), "max_prob_diff": res.max_prob_diff}
 
     if args.command == "release-oot":
+        meta_resolved = Path(args.meta_path).resolve()
+        # 解封 Locked OOT 前强制核验真实 CLI Trace（pit-lint + critic-check + 开发期零 OOT）
+        if not args.skip_trace_gate:
+            gate = check_release_trace_gate(profile=profile, meta_path=meta_resolved)
+            if not gate["passed"]:
+                _print_json(
+                    {
+                        "passed": False,
+                        "stage": "trace_gate",
+                        **gate,
+                        "hint": (
+                            "Run `pit-lint` and `critic-check --meta-path <path>` before `release-oot`, "
+                            "or pass `--skip-trace-gate` for emergency manual override."
+                        ),
+                    }
+                )
+                return 1, {
+                    "passed": False,
+                    "blocked_by": "trace_gate",
+                    "violations": gate["violations"],
+                    "oot_accessed": False,
+                }
         pub = Path(args.publish_dir).resolve() if args.publish_dir else None
         if args.dataset_dir:
             rec = Path(args.recipe).resolve() if args.recipe else None
             res = release_multidomain_on_locked_oot(
                 dataset_dir=Path(args.dataset_dir).resolve(),
                 profile=profile,
-                meta_path=Path(args.meta_path).resolve(),
+                meta_path=meta_resolved,
                 version=args.version,
                 recipe_path=rec,
                 canary_ratio=args.canary_ratio,
                 publish_dir=pub,
+                enforce_trace_gate=not bool(args.skip_trace_gate),
             )
         else:
             df = _load_dataset(profile, args.dataset)
             res = release_on_locked_oot(
                 df=df,
                 profile=profile,
-                meta_path=Path(args.meta_path).resolve(),
+                meta_path=meta_resolved,
                 version=args.version,
                 publish_dir=pub,
+                enforce_trace_gate=not bool(args.skip_trace_gate),
             )
         _print_json(res)
-        return (0 if res["parity_passed"] else 1), {"parity_passed": bool(res["parity_passed"]), "version": args.version}
+        return (0 if res["parity_passed"] else 1), {
+            "parity_passed": bool(res["parity_passed"]),
+            "version": args.version,
+            "trace_gate_overridden": bool(args.skip_trace_gate),
+            "meta_path": str(meta_resolved),
+            "oot_accessed": True,
+        }
 
     return 1, {"error": f"unknown_command:{args.command}"}
 

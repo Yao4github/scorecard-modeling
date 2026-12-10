@@ -125,6 +125,7 @@ def test_end_to_end_ng_a_dual_loop(tmp_path: Path) -> None:
                 "a_ng_modelv3_rc1",
                 "--publish-dir",
                 str(pub_dir),
+                "--skip-trace-gate",
             ]
         )
         == 0

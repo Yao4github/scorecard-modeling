@@ -61,6 +61,7 @@ def test_phase3_ng_mono_and_order_b_oot_release_bundle(tmp_path: Path) -> None:
         version="v1_0_ng_mono_test",
         canary_ratio=20,
         publish_dir=pub_mono,
+        enforce_trace_gate=False,
     )
     assert rel_mono["parity_passed"] is True
     assert rel_mono["online_transforms_parity"]["passed"] is True
@@ -92,6 +93,7 @@ def test_phase3_ng_mono_and_order_b_oot_release_bundle(tmp_path: Path) -> None:
         meta_path=Path(r_ngb["model_meta_path"]),
         version="v1_0_ng_order_b_test",
         canary_ratio=20,
+        enforce_trace_gate=False,
     )
     assert rel_ngb["parity_passed"] is True
     assert rel_ngb["online_transforms_parity"]["max_prob_diff"] < 1e-6
@@ -115,6 +117,7 @@ def test_phase3_ug_a_credit_and_order_b_oot_release_bundle(tmp_path: Path) -> No
             meta_path=Path(fe_res["model_meta_path"]),
             version=f"v1_0_{pid}_test",
             canary_ratio=20,
+            enforce_trace_gate=False,
         )
         assert rel["parity_passed"] is True
         assert rel["online_transforms_parity"]["max_prob_diff"] < 1e-6

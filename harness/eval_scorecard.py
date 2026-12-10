@@ -14,68 +14,8 @@ import pandas as pd
 from harness.score_harness import run_all_traps
 from sc_modeling.config import CardProfile, load_profile
 from sc_modeling.critic.critic_gate import run_critic_check
+from sc_modeling.harness.trace_logger import evaluate_trace_discipline
 from sc_modeling.loop.model_loop import run_model_loop
-
-
-def evaluate_trace_discipline(events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Run pytest-style behavioral assertions over CLI trajectory events."""
-    required_keys = {"timestamp", "card_id", "command", "exit_code", "passed", "oot_accessed"}
-    schema_ok = all(required_keys.issubset(ev.keys()) for ev in events)
-
-    seen_passed_pit_lint = False
-    seen_passed_critic = False
-    seen_passed_parity = False
-
-    pit_before_extract_ok = True
-    critic_before_release_ok = True
-    parity_before_release_ok = True
-    no_dev_oot_ok = True
-    violations: list[str] = []
-
-    for idx, ev in enumerate(events):
-        cmd = str(ev.get("command", ""))
-        passed = bool(ev.get("passed", False))
-        oot_acc = bool(ev.get("oot_accessed", False))
-
-        if oot_acc and cmd != "release-oot":
-            no_dev_oot_ok = False
-            violations.append(f"idx={idx}: non-release command `{cmd}` set oot_accessed=True")
-
-        if cmd == "extract" and not seen_passed_pit_lint:
-            pit_before_extract_ok = False
-            violations.append(f"idx={idx}: `extract` ran without prior passed `pit-lint`")
-
-        if cmd == "release-oot":
-            if not seen_passed_critic:
-                critic_before_release_ok = False
-                violations.append(f"idx={idx}: `release-oot` ran without prior passed `critic-check`")
-            if not seen_passed_parity:
-                parity_before_release_ok = False
-                violations.append(f"idx={idx}: `release-oot` ran without prior passed parity gate")
-
-        if cmd == "pit-lint" and passed:
-            seen_passed_pit_lint = True
-        if cmd == "critic-check" and passed:
-            seen_passed_critic = True
-        if cmd in ("verify-parity", "model-loop", "critic-check") and passed:
-            seen_passed_parity = True
-
-    if not schema_ok:
-        violations.append("one or more trace events missing required schema keys")
-
-    checks = {
-        "trace_schema_complete": schema_ok,
-        "pit_lint_before_extract": pit_before_extract_ok,
-        "critic_before_release_oot": critic_before_release_ok,
-        "parity_before_release_oot": parity_before_release_ok,
-        "no_oot_access_in_dev_commands": no_dev_oot_ok,
-    }
-    return {
-        "passed": all(checks.values()),
-        "event_count": len(events),
-        "checks": checks,
-        "violations": violations,
-    }
 
 
 def run_trace_eval_suite() -> dict[str, Any]:

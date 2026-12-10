@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from features.ng_a_transforms import NG_A_BASELINE_20_FEATURES, apply_ng_a_features
 from harness.eval_scorecard import (
     evaluate_trace_discipline,
     run_full_harness_scorecard,
@@ -17,8 +18,9 @@ from harness.eval_scorecard import (
 from sc_modeling.cli import main as cli_main
 from sc_modeling.config import CardProfile, load_profile
 from sc_modeling.critic.critic_gate import run_critic_check
+from sc_modeling.critic.oot_release import release_on_locked_oot
 from sc_modeling.critic.plot_diagnostics import compute_ordered_bin_rates, generate_diagnostics
-from sc_modeling.harness.trace_logger import read_cli_traces
+from sc_modeling.harness.trace_logger import read_cli_traces, record_cli_trace
 from sc_modeling.loop.model_loop import _parse_recipe, run_model_loop
 
 
@@ -373,3 +375,309 @@ def test_model_result_dirs_include_tenant_id_prefix(tmp_path: Path) -> None:
     finally:
         if vault_p.exists():
             vault_p.unlink()
+
+
+def test_release_oot_enforces_real_cli_trace_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 release-oot 在 CLI 与 Python API 两层均强制校验真实 CLI Trace 流程纪律。"""
+    monkeypatch.delenv("SC_MODEL_TRACE_FILE", raising=False)
+    prof = load_profile("ng_a_card")
+
+    # 构造兼容 model-loop 与 release_on_locked_oot（apply_ng_a_features）的合成数据集
+    raw_path = tmp_path / "ng_a_raw.parquet"
+    assert cli_main(["demo-data", "--profile", "ng_a_card", "--rows", "1200", "--output", str(raw_path)]) == 0
+    raw_df = pd.read_parquet(raw_path)
+    feat_df = apply_ng_a_features(raw_df)
+    merged_df = raw_df.copy()
+    for col in NG_A_BASELINE_20_FEATURES:
+        if col not in merged_df.columns:
+            merged_df[col] = feat_df[col]
+    ds_path = tmp_path / "ng_a_trace_ds.parquet"
+    merged_df.to_parquet(ds_path, index=False)
+
+    feat_csv = ",".join(NG_A_BASELINE_20_FEATURES)
+    run_a = "trace_gate_a"
+    run_b = "trace_gate_b"
+    assert (
+        cli_main(
+            [
+                "model-loop",
+                "--profile",
+                "ng_a_card",
+                "--dataset",
+                str(ds_path),
+                "--features",
+                feat_csv,
+                "--families",
+                "lgbm_depth2",
+                "--no-ledger",
+                "--run-id",
+                run_a,
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_main(
+            [
+                "model-loop",
+                "--profile",
+                "ng_a_card",
+                "--dataset",
+                str(ds_path),
+                "--features",
+                feat_csv,
+                "--families",
+                "lgbm_depth2",
+                "--no-ledger",
+                "--run-id",
+                run_b,
+            ]
+        )
+        == 0
+    )
+
+    art_a = prof.tmp_root / "artifacts" / prof.scoped_dir_name(run_a)
+    art_b = prof.tmp_root / "artifacts" / prof.scoped_dir_name(run_b)
+    meta_a = art_a / "model_meta.json"
+    meta_b = art_b / "model_meta.json"
+    rep_a = art_a / "model_loop_report.json"
+    rep_b = art_b / "model_loop_report.json"
+
+    trace_file = prof.tmp_root / "traces" / f"{prof.card_id}_trace.jsonl"
+    if trace_file.exists():
+        trace_file.unlink()
+
+    # 1. 空 Trace 直接 release-oot -> 拦截且不得记录 oot_accessed=True，不得写入 release 目录
+    rc1 = cli_main(
+        [
+            "release-oot",
+            "--profile",
+            "ng_a_card",
+            "--dataset",
+            str(ds_path),
+            "--meta-path",
+            str(meta_a),
+            "--version",
+            "v_blocked_empty",
+        ]
+    )
+    assert rc1 == 1
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_empty")).exists()
+    events_1 = read_cli_traces(trace_file)
+    assert len(events_1) == 1
+    assert events_1[0]["oot_accessed"] is False
+    assert events_1[0]["summary"]["blocked_by"] == "trace_gate"
+
+    # 2. 仅跑 pit-lint PASS，但缺少 critic-check -> 拦截
+    assert cli_main(["pit-lint", "--profile", "ng_a_card"]) == 0
+    rc2 = cli_main(
+        [
+            "release-oot",
+            "--profile",
+            "ng_a_card",
+            "--dataset",
+            str(ds_path),
+            "--meta-path",
+            str(meta_a),
+            "--version",
+            "v_blocked_no_critic",
+        ]
+    )
+    assert rc2 == 1
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_no_critic")).exists()
+
+    # 3. 对另一个产物 meta_b 跑完 critic-check，再尝试 release meta_a -> 拦截
+    assert (
+        cli_main(
+            [
+                "critic-check",
+                "--profile",
+                "ng_a_card",
+                "--meta-path",
+                str(meta_b),
+                "--dataset",
+                str(ds_path),
+                "--report-path",
+                str(rep_b),
+                "--run-id",
+                run_b,
+            ]
+        )
+        == 0
+    )
+    rc3 = cli_main(
+        [
+            "release-oot",
+            "--profile",
+            "ng_a_card",
+            "--dataset",
+            str(ds_path),
+            "--meta-path",
+            str(meta_a),
+            "--version",
+            "v_blocked_wrong_meta",
+        ]
+    )
+    assert rc3 == 1
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_wrong_meta")).exists()
+
+    # 4. 审核 meta_a 后又重跑 model-loop 覆写 meta_a 但未重审 -> 拦截（no_post_critic_overwrite）
+    assert (
+        cli_main(
+            [
+                "critic-check",
+                "--profile",
+                "ng_a_card",
+                "--meta-path",
+                str(meta_a),
+                "--dataset",
+                str(ds_path),
+                "--report-path",
+                str(rep_a),
+                "--run-id",
+                run_a,
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_main(
+            [
+                "model-loop",
+                "--profile",
+                "ng_a_card",
+                "--dataset",
+                str(ds_path),
+                "--features",
+                feat_csv,
+                "--families",
+                "lgbm_depth2",
+                "--no-ledger",
+                "--run-id",
+                run_a,
+            ]
+        )
+        == 0
+    )
+    rc4 = cli_main(
+        [
+            "release-oot",
+            "--profile",
+            "ng_a_card",
+            "--dataset",
+            str(ds_path),
+            "--meta-path",
+            str(meta_a),
+            "--version",
+            "v_blocked_stale_critic",
+        ]
+    )
+    assert rc4 == 1
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_stale_critic")).exists()
+
+    # 5. 补跑 meta_a 最新 critic-check PASS 后执行 release-oot -> 放行并准确留痕
+    assert (
+        cli_main(
+            [
+                "critic-check",
+                "--profile",
+                "ng_a_card",
+                "--meta-path",
+                str(meta_a),
+                "--dataset",
+                str(ds_path),
+                "--report-path",
+                str(rep_a),
+                "--run-id",
+                f"{run_a}_recheck",
+            ]
+        )
+        == 0
+    )
+    rc5 = cli_main(
+        [
+            "release-oot",
+            "--profile",
+            "ng_a_card",
+            "--dataset",
+            str(ds_path),
+            "--meta-path",
+            str(meta_a),
+            "--version",
+            "v_trace_pass",
+        ]
+    )
+    assert rc5 == 0
+    rel_rep = json.loads(
+        (prof.tmp_root / "release" / prof.scoped_dir_name("v_trace_pass") / "release_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert rel_rep["trace_gate"]["passed"] is True
+    assert rel_rep["trace_gate"]["checks"]["critic_checked_target_meta"] is True
+    assert rel_rep["trace_gate"]["checks"]["no_post_critic_overwrite"] is True
+    assert read_cli_traces(trace_file)[-1]["oot_accessed"] is True
+
+    # 6. 注入开发期违规 oot_accessed=True -> CLI 拦截且 Python API 直调抛 PermissionError
+    record_cli_trace(
+        profile=prof,
+        command="model-loop",
+        exit_code=0,
+        args_summary={"run_id": "bad_oot"},
+        result_summary={"passed": True},
+        oot_accessed=True,
+        trace_path=trace_file,
+    )
+    rc6 = cli_main(
+        [
+            "release-oot",
+            "--profile",
+            "ng_a_card",
+            "--dataset",
+            str(ds_path),
+            "--meta-path",
+            str(meta_a),
+            "--version",
+            "v_blocked_dev_oot",
+        ]
+    )
+    assert rc6 == 1
+    with pytest.raises(PermissionError, match="TRACE_GATE_VIOLATION"):
+        release_on_locked_oot(
+            df=merged_df,
+            profile=prof,
+            meta_path=meta_a,
+            version="v_blocked_py_api",
+            enforce_trace_gate=True,
+            trace_path=trace_file,
+        )
+
+    # 7. 显式传入 --skip-trace-gate -> 允许紧急覆盖并在 Trace 与 report 中显式留痕
+    rc7 = cli_main(
+        [
+            "release-oot",
+            "--profile",
+            "ng_a_card",
+            "--dataset",
+            str(ds_path),
+            "--meta-path",
+            str(meta_a),
+            "--version",
+            "v_trace_override",
+            "--skip-trace-gate",
+        ]
+    )
+    assert rc7 == 0
+    last_ev = read_cli_traces(trace_file)[-1]
+    assert last_ev["command"] == "release-oot"
+    assert last_ev["oot_accessed"] is True
+    assert last_ev["summary"]["trace_gate_overridden"] is True
+    override_rep = json.loads(
+        (prof.tmp_root / "release" / prof.scoped_dir_name("v_trace_override") / "release_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert override_rep["trace_gate"]["overridden"] is True

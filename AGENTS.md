@@ -52,11 +52,11 @@
 10. `uv run sc-model critic-check --profile <card> --meta-path <path> --run-id <id>`
     - **Layer 3（独立 Critic 红旗门禁与审图包）**：执行 7 项确定性红旗检查与 Gate 5 Parity，导出 `critic_packet.json` 并按 `.agents/skills/scorecard-critic/SKILL.md` 移交独立只读子代理审图（未获 `APPROVE` 禁止解封 OOT）。
 11. `uv run sc-model score-harness [--traps-only]`
-    - **Layer 4（Harness 自身综合打分）**：运行 15 条防泄漏/极性/稳定性陷阱（`harness/score_harness.py`）+ 3 组 Macro E2E 基准任务 + CLI 轨迹纪律断言，输出 `tmp/harness/harness_scorecard.json`。
+    - **Layer 4（Harness 自身综合打分）**：运行 15 条防泄漏/极性/稳定性陷阱（`harness/score_harness.py`）+ 3 组 Macro E2E 基准任务 + CLI 轨迹纪律断言，输出 `tmp/harness_runs/harness_scorecard.json`。
 9. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
    - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
-9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20]`
-   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
+9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20] [--skip-trace-gate]`
+   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：解封前默认强制校验真实 `tmp/traces/<card_id>_trace.jsonl`（须有 `pit-lint` PASS、目标 `meta_path` 的最新 `critic-check` PASS 且开发期零 OOT 访问；紧急排查需显式传 `--skip-trace-gate`），随后评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
 
 ---
 
