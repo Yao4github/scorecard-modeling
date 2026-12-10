@@ -32,8 +32,10 @@ from sc_modeling.gates.feature_quality import evaluate_feature_quality
 from sc_modeling.gates.keep_drop_oracle import build_time_splits, evaluate_round
 from sc_modeling.gates.leakage_sentinel import run_gate2_checks
 from sc_modeling.gates.parity_gate import verify_model_parity
+from sc_modeling.harness.trace_logger import record_cli_trace
 from sc_modeling.loop.auto_fe_loop import run_auto_fe_loop
 from sc_modeling.loop.feature_loop import run_multidomain_feature_loop
+from sc_modeling.loop.model_loop import run_model_loop
 from sc_modeling.miners.multidomain_assembler import load_multidomain_bundle
 from sc_modeling.pit.sql_lint import lint_all_domain_sqls, lint_pit_sql_file
 from sc_modeling.slicing.cohort_slicer import (
@@ -112,6 +114,21 @@ def main(argv: list[str] | None = None) -> int:
     p_autofe.add_argument("--max-final-features", type=int, default=35)
     p_autofe.add_argument("--run-id", default=None)
 
+    p_mloop = sub.add_parser(
+        "model-loop",
+        help="Generic multi-family modeling loop with cross-period stability, label ablation, PDO & Gate 5 parity",
+    )
+    p_mloop.add_argument("--profile", required=True)
+    p_mloop.add_argument("--dataset", default=None)
+    p_mloop.add_argument("--dataset-dir", default=None)
+    p_mloop.add_argument("--recipe", default=None)
+    p_mloop.add_argument("--features", default=None)
+    p_mloop.add_argument("--families", default="lgbm_gam,lgbm_depth2,lgbm_depth3,woe_lr,blend")
+    p_mloop.add_argument("--ablate-labels", default=None)
+    p_mloop.add_argument("--strict-stability", action="store_true")
+    p_mloop.add_argument("--no-ledger", action="store_true")
+    p_mloop.add_argument("--run-id", default=None)
+
     p_lint = sub.add_parser("pit-lint", help="Gate 1: AST lint PIT SQL")
     p_lint.add_argument("--profile", required=True)
     p_lint.add_argument("--sql", default=None)
@@ -152,6 +169,37 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     profile = load_profile(args.profile)
 
+    args_summary: dict[str, Any] = {
+        k: (str(v) if isinstance(v, Path) else v)
+        for k, v in vars(args).items()
+        if k not in ("profile", "command") and v is not None
+    }
+    oot_accessed = args.command == "release-oot"
+    try:
+        exit_code, trace_summary = _dispatch_command(args, profile)
+    except Exception as exc:
+        record_cli_trace(
+            profile=profile,
+            command=args.command,
+            exit_code=1,
+            args_summary=args_summary,
+            result_summary={"error": f"{type(exc).__name__}: {exc}"},
+            oot_accessed=oot_accessed,
+        )
+        raise
+
+    record_cli_trace(
+        profile=profile,
+        command=args.command,
+        exit_code=exit_code,
+        args_summary=args_summary,
+        result_summary=trace_summary,
+        oot_accessed=oot_accessed,
+    )
+    return exit_code
+
+
+def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[int, dict[str, Any]]:
     if args.command == "demo-data":
         if args.lifecycle:
             out_dir = Path(args.output).resolve() if args.output else profile.default_multidomain_dir
@@ -181,26 +229,26 @@ def main(argv: list[str] | None = None) -> int:
             out = Path(args.output).resolve() if args.output else profile.default_dataset_path
             saved = generate_ng_a_demo_dataset(out, n_rows=args.rows)
             _print_json({"passed": True, "multidomain": False, "dataset_path": str(saved), "rows": args.rows})
-        return 0
+        return 0, {"rows": args.rows}
 
     if args.command == "schema-sync":
         res = sync_enriched_catalog(profile)
         _print_json(res)
-        return 0 if res["passed"] else 1
+        return (0 if res["passed"] else 1), {"passed": bool(res.get("passed", False))}
 
     if args.command == "extract":
         doms = None if args.domains == "all" else _parse_csv_arg(args.domains)
         out_dir = Path(args.output_dir).resolve() if args.output_dir else None
         res = extract_domains_from_db(profile, domains=doms, output_dir=out_dir, env=args.env)
         _print_json(res)
-        return 0 if res["passed"] else 1
+        return (0 if res["passed"] else 1), {"passed": bool(res.get("passed", False)), "env": args.env}
 
     if args.command == "eda":
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
         slice_dims = None if not args.slice_by or args.slice_by == "all" else _parse_csv_arg(args.slice_by)
         res = run_multidomain_eda(ds_dir, profile, run_id=args.run_id, slice_by=slice_dims)
         _print_json(res)
-        return 0 if res["passed"] else 1
+        return (0 if res["passed"] else 1), {"passed": bool(res.get("passed", False)), "run_id": res.get("run_id")}
 
     if args.command == "slice-mine":
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
@@ -227,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
         report_path.write_text(json.dumps(s_report, ensure_ascii=False, indent=2), encoding="utf-8")
         s_report["report_path"] = str(report_path)
         _print_json(s_report)
-        return 0
+        return 0, {"passed": True, "run_id": args.run_id}
 
     if args.command == "mine-loop":
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
@@ -240,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id=args.run_id,
         )
         _print_json(res)
-        return 0 if res["passed"] else 1
+        return (0 if res["passed"] else 1), {"passed": bool(res.get("passed", False)), "run_id": res.get("run_id")}
 
     if args.command == "auto-fe":
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else profile.default_multidomain_dir
@@ -253,18 +301,51 @@ def main(argv: list[str] | None = None) -> int:
             run_id=args.run_id,
         )
         _print_json(res)
-        return 0 if res["passed"] else 1
+        return (0 if res["passed"] else 1), {"passed": bool(res.get("passed", False)), "run_id": res.get("run_id")}
+
+    if args.command == "model-loop":
+        ds_path = Path(args.dataset).resolve() if args.dataset else None
+        ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else None
+        if ds_path is None and ds_dir is None:
+            if profile.default_multidomain_dir.exists():
+                ds_dir = profile.default_multidomain_dir
+            else:
+                ds_path = profile.default_dataset_path
+        rec = Path(args.recipe).resolve() if args.recipe else None
+        feats = _parse_csv_arg(args.features) if args.features else None
+        fams = _parse_csv_arg(args.families) if args.families else None
+        ablate = _parse_csv_arg(args.ablate_labels) if args.ablate_labels else None
+        res = run_model_loop(
+            profile=profile,
+            dataset_path=ds_path,
+            dataset_dir=ds_dir,
+            recipe_path=rec,
+            feature_cols=feats,
+            families=fams,
+            ablate_labels=ablate,
+            strict_stability=bool(args.strict_stability),
+            write_ledger=not bool(args.no_ledger),
+            run_id=args.run_id,
+        )
+        _print_json(res)
+        return (0 if res["passed"] else 1), {
+            "passed": bool(res["passed"]),
+            "run_id": res["run_id"],
+            "champion_family": res["champion_family"],
+            "gate2_passed": bool(res["gate2_sentinel"]["passed"]),
+            "gate5_passed": bool(res["gate5_parity"]["passed"]),
+        }
 
     if args.command == "pit-lint":
         if args.domains:
             doms = None if args.domains == "all" else _parse_csv_arg(args.domains)
             res = lint_all_domain_sqls(profile, domains=doms)
             _print_json(res)
-            return 0 if res["passed"] else 1
+            return (0 if res["passed"] else 1), {"passed": bool(res["passed"]), "domains": args.domains}
         sql_path = Path(args.sql).resolve() if args.sql else profile.pit_sql_path
         res = lint_pit_sql_file(sql_path, profile)
         _print_json(res.to_dict())
-        return 0 if res.passed else 1
+        return (0 if res.passed else 1), {"passed": bool(res.passed), "sql_path": str(sql_path)}
 
     if args.command == "gate-check":
         df = _load_dataset(profile, args.dataset)
@@ -300,14 +381,17 @@ def main(argv: list[str] | None = None) -> int:
                 "gate3_quality": g3.to_dict(),
             }
         )
-        return 0 if passed else 1
+        return (0 if passed else 1), {"passed": bool(passed), "gate2_passed": bool(g2.passed), "gate3_passed": bool(g3.passed)}
 
     if args.command == "evaluate":
         df = _load_dataset(profile, args.dataset)
         candidates = _parse_csv_arg(args.candidates)
         res = evaluate_round(df, profile, candidate_names=candidates, run_id=args.run_id)
         _print_json(res)
-        return 0 if res["decision"] in ("KEEP", "BASELINE") else 1
+        return (0 if res["decision"] in ("KEEP", "BASELINE") else 1), {
+            "decision": res["decision"],
+            "run_id": res["run_id"],
+        }
 
     if args.command == "diagnose":
         df = _load_dataset(profile, args.dataset)
@@ -318,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id=args.run_id,
         )
         _print_json(res)
-        return 0
+        return 0, {"run_id": res.get("run_id"), "leakage_alert": bool(res.get("leakage_alert", False))}
 
     if args.command == "verify-parity":
         meta_path = Path(args.meta_path).resolve() if args.meta_path else profile.champion_meta_path
@@ -340,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
             true_labels=labels,
         )
         _print_json(res.to_dict())
-        return 0 if res.passed else 1
+        return (0 if res.passed else 1), {"passed": bool(res.passed), "max_prob_diff": res.max_prob_diff}
 
     if args.command == "release-oot":
         pub = Path(args.publish_dir).resolve() if args.publish_dir else None
@@ -365,9 +449,9 @@ def main(argv: list[str] | None = None) -> int:
                 publish_dir=pub,
             )
         _print_json(res)
-        return 0 if res["parity_passed"] else 1
+        return (0 if res["parity_passed"] else 1), {"parity_passed": bool(res["parity_passed"]), "version": args.version}
 
-    return 1
+    return 1, {"error": f"unknown_command:{args.command}"}
 
 
 if __name__ == "__main__":

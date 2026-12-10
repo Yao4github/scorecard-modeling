@@ -39,6 +39,8 @@
    - **多域自动化特征挖掘 Agent Loop**：按“CRC → 设备 App/手势/环境/图谱 → FCR → 定位 → Fold WoE”批队列自动跑通 Gate 2/3/4/5，产出累积最优 `model_meta.json` 与 Tier-1/Tier-2 上线清单。
 5. `uv run sc-model auto-fe --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--max-final-features 35]`
    - **全生命周期声明式特征自动提取 Loop（v0.5）**：基于 6 大时间安全原语（`event_window`、`funnel_transition`、`co_debt_graph`、`cross_verify`、`mono_tx_miner`、`ug_wallet_panel`）执行 YAML 配方，强制过 Country/Anchor 门禁、稀疏域双轨 `KEEP_CONDITIONAL`（如 NG Mono）及 TreeSHAP 后向剪枝与 Gate 5 线上一致性校验。
+6. `uv run sc-model model-loop --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--ablate-labels fpd15,fpd7,fpd1]`
+   - **通用多模型族建模 Loop**：解耦特征变换模块，内置 Gate 2 数值+类别双扰动哨兵、Gate 3 跨期方向稳定性、5 模型族对比（`lgbm_gam` / `lgbm_depth2` / `lgbm_depth3` / `woe_lr` / `blend` + 单调约束）、多标签消融、PDO 600/50 校准与 Gate 5 一致性校验（实战防泄漏反模式见 `skills/anti_leakage_lessons.md`）。
 5. `uv run sc-model pit-lint --profile <card> [--domains all]`
    - **Gate 1（PIT SQL 静态 AST 校验）**：检查表白名单、禁用黑名单（含 `order_apply.history_repay_count` / `rcp_crc_risk_control_features.user_label` / `ORDER_SUCCESS`）、明细时间 `< order_apply.create_time` 约束。
 6. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`
