@@ -14,7 +14,7 @@ SELECT
     END AS label_bad
 FROM order_apply AS oa
 WHERE oa.tenant_id IN (8, 9, 200)
-  AND (oa.is_first = 0 OR COALESCE(oa.repay_count, 0) >= 1)
+  AND (oa.is_usernew = 2 OR COALESCE(oa.repay_count, 0) >= 1)
   AND oa.loan_time IS NOT NULL
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''

@@ -99,7 +99,8 @@ LEFT JOIN (
 ) AS bvn_mod
     ON bvn_mod.order_id = oa.id
 WHERE oa.tenant_id = 9
-  AND oa.is_first = 1
+  -- 口径对齐：order_apply.is_usernew = 1 表示新客首贷（含首申失败后重申才放款），禁用仅表首申的 order_apply.is_first
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''

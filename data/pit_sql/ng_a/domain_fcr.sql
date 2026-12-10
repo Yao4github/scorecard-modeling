@@ -36,7 +36,7 @@ LEFT JOIN rcp_fcr_guarantor_count AS fgc
     ON fgc.report_id = fcr.id
     AND fgc.create_time < oa.create_time
 WHERE oa.tenant_id = 9
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''

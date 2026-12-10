@@ -20,7 +20,7 @@ LEFT JOIN order_repay AS rep
     ON rep.order_id = prev.id
     AND rep.create_time < oa.create_time
 WHERE oa.tenant_id IN (85, 89, 90, 91, 92)
-  AND (oa.is_first = 0 OR COALESCE(oa.repay_count, 0) >= 1)
+  AND (oa.is_usernew = 2 OR COALESCE(oa.repay_count, 0) >= 1)
   AND oa.loan_time IS NOT NULL
   AND oa.id_card IS NOT NULL
   AND oa.id_card <> ''

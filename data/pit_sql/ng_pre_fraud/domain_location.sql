@@ -29,7 +29,8 @@ INNER JOIN user_location_record AS ulr
     AND ulr.create_time < LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time)
     AND ulr.create_time >= DATE_SUB(LEAST(COALESCE(pc.first_credit_time, oa.create_time), oa.create_time), INTERVAL 30 DAY)
 WHERE oa.tenant_id = 9
-  AND oa.is_first = 1
+  -- 口径对齐：order_apply.is_usernew = 1 表示新客首贷（含首申失败后重申才放款），禁用仅表首申的 order_apply.is_first
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''

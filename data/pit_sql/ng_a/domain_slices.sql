@@ -59,7 +59,7 @@ LEFT JOIN collection_record AS cr_last
         LIMIT 1
     )
 WHERE oa.tenant_id = 9
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND DATE_ADD(oa.first_must_refund_time, INTERVAL 7 DAY) < CURRENT_DATE()
 ORDER BY oa.create_time ASC, oa.id ASC;

@@ -129,7 +129,15 @@ def build_slice_frame(spine_df: pd.DataFrame, slice_raw_df: pd.DataFrame) -> pd.
     """Align raw slice table onto `spine_df` and standardize all 13 discrete cohort bands."""
     merged = spine_df[["order_id"]].merge(slice_raw_df, on="order_id", how="left")
 
-    if "is_first" in merged.columns:
+    # 优先使用 order_apply.is_usernew（1=新客首贷，2=老客复借）判定首复贷阶段；
+    # is_first 仅代表首次申请而非首笔放款，仅在缺少 is_usernew 时作为历史兼容回退。
+    if "is_usernew" in merged.columns and merged["is_usernew"].notna().any():
+        loan_stage = np.where(
+            pd.to_numeric(merged["is_usernew"], errors="coerce") == 1,
+            "first_loan",
+            np.where(merged["is_usernew"].notna(), "reloan", "MISSING"),
+        )
+    elif "is_first" in merged.columns:
         loan_stage = np.where(
             pd.to_numeric(merged["is_first"], errors="coerce") == 1,
             "first_loan",

@@ -35,7 +35,7 @@ LEFT JOIN device_app_feature AS daf
     ON daf.record_id = dr.id
     AND daf.create_time < oa.create_time
 WHERE oa.tenant_id IN (85, 89, 90, 91, 92)
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.id_card IS NOT NULL
   AND oa.id_card <> ''

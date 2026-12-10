@@ -20,7 +20,7 @@ INNER JOIN order_apply AS hist
     AND hist.tenant_id <> oa.tenant_id
     AND hist.create_time < oa.create_time
 WHERE oa.tenant_id = 9
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''

@@ -18,7 +18,7 @@ INNER JOIN user_location_record AS ulr
     AND ulr.create_time < oa.create_time
     AND ulr.create_time >= DATE_SUB(oa.create_time, INTERVAL 30 DAY)
 WHERE oa.tenant_id = 9
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND DATE_ADD(oa.first_must_refund_time, INTERVAL 7 DAY) < CURRENT_DATE()
 ORDER BY oa.id ASC, ulr.create_time ASC;

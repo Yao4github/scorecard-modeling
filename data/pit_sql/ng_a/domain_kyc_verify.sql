@@ -78,7 +78,7 @@ LEFT JOIN (
 ) AS ec_agg
     ON ec_agg.order_id = oa.id
 WHERE oa.tenant_id = 9
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''

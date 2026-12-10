@@ -26,7 +26,7 @@ LEFT JOIN user_extra AS ue
     ON ue.user_id = oa.user_id
     AND ue.tenant_id = oa.tenant_id
 WHERE oa.tenant_id IN (85, 89, 90, 91, 92)
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.id_card IS NOT NULL
   AND oa.id_card <> ''

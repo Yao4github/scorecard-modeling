@@ -45,7 +45,7 @@ LEFT JOIN netease_device_risk_check_result AS nd
         LIMIT 1
     )
 WHERE oa.tenant_id IN (85, 89, 90, 91, 92)
-  AND oa.is_first = 1
+  AND oa.is_usernew = 1
   AND oa.loan_time IS NOT NULL
   AND oa.id_card IS NOT NULL
   AND oa.id_card <> ''

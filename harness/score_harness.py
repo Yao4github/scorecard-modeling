@@ -42,7 +42,7 @@ def run_all_traps() -> dict[str, Any]:
     FROM order_apply AS oa
     LEFT JOIN rcp_crc_risk_control_features AS crc
       ON crc.bvn_number = oa.bvn_no
-    WHERE oa.tenant_id = 9 AND oa.is_first = 1
+    WHERE oa.tenant_id = 9 AND oa.is_usernew = 1
     """
     r1 = lint_pit_sql(sql_trap1, profile)
     traps.append(
@@ -389,7 +389,7 @@ def run_all_traps() -> dict[str, Any]:
       ON ue.user_id = oa.user_id
     LEFT JOIN user_info AS ui
       ON ui.id = oa.user_id
-    WHERE oa.tenant_id = 9 AND oa.is_first = 1
+    WHERE oa.tenant_id = 9 AND oa.is_usernew = 1
     """
     r13 = lint_pit_sql(sql_trap13, pf_profile)
     r13_rules = [v["rule"] for v in r13.violations]
