@@ -1,0 +1,114 @@
+recipe_id: ng_pre_fraud_v1
+country: NG
+tenant_id: 9
+anchor_type: credit_granting
+description: Nigeria Tenant 9 (E4moni) First-Loan Pre-CRC Anti-Fraud V1 Recipe (strictly
+  immutable pre-credit D1_nd/D3/D4/D5/D6 features, zero user_phone_device, cross-period
+  sign-consistent, fold-safe WoE).
+selection_summary:
+  chosen_set: Evergreen_Forward_10
+  n_total_features: 10
+  n_numeric: 9
+  n_woe_categorical: 1
+  gate2_sentinel_passed: true
+  lgbm_depth2_cv_ks: 0.11967
+  lgbm_depth2_cv_auc: 0.57104
+  lgbm_depth2_mv_ks: 0.09526
+  lgbm_depth2_mv_auc: 0.5525
+  woe_lr_l2_cv_ks: 0.12574
+  woe_lr_l2_cv_auc: 0.57268
+  max_monthly_score_psi: 0.1438
+numeric_features:
+- name: d4_is_male
+  cn_name: 是否男性(KYC)
+  lineage: user_info.gender
+  coverage: 0.9982
+  iv_fpd15_dev: 0.03976
+  psi_early_late: 0.0
+  shap_share_pct: 32.86
+  risk_direction: +
+- name: d4_req_loan_amount
+  cn_name: 申请借款金额
+  lineage: user_loan_info.loan_amount, user_info.loan_amount
+  coverage: 0.9979
+  iv_fpd15_dev: 0.02656
+  psi_early_late: 0.005
+  shap_share_pct: 27.58
+  risk_direction: '-'
+- name: d6_has_pre_credit_loc
+  cn_name: 贷前是否有GPS定位轨迹
+  lineage: user_location_record.id
+  coverage: 1.0
+  iv_fpd15_dev: 0.0078
+  psi_early_late: 0.0
+  shap_share_pct: 9.17
+  risk_direction: +
+- name: d1_nd_is_wifi
+  cn_name: 是否Wi-Fi网络环境
+  lineage: netease_device_risk_check_result.network_type
+  coverage: 0.9915
+  iv_fpd15_dev: 0.00974
+  psi_early_late: 0.0
+  shap_share_pct: 7.28
+  risk_direction: +
+- name: d1_nd_up_time_hours
+  cn_name: 设备本次开机时长(小时)
+  lineage: netease_device_risk_check_result.up_time
+  coverage: 0.9913
+  iv_fpd15_dev: 0.01134
+  psi_early_late: 0.0068
+  shap_share_pct: 5.51
+  risk_direction: '-'
+- name: d3_credit_hour
+  cn_name: 授信小时(0-23)
+  lineage: rcp_product_credit.create_time, order_apply.create_time
+  coverage: 1.0
+  iv_fpd15_dev: 0.0082
+  psi_early_late: 0.005
+  shap_share_pct: 4.84
+  risk_direction: '-'
+- name: d1_nd_hit_dev_mode
+  cn_name: NetEase命中开发者模式
+  lineage: netease_device_risk_check_result.hit_infos
+  coverage: 0.9915
+  iv_fpd15_dev: 0.00865
+  psi_early_late: 0.0
+  shap_share_pct: 4.05
+  risk_direction: +
+- name: d6_loc_distinct_city_cnt
+  cn_name: 贷前定位覆盖城市数
+  lineage: user_location_record.locality
+  coverage: 0.6996
+  iv_fpd15_dev: 0.01072
+  psi_early_late: 0.0014
+  shap_share_pct: 3.21
+  risk_direction: '-'
+- name: d4_loan_to_income_ratio
+  cn_name: 申贷金额/月收入比
+  lineage: user_loan_info.loan_amount, user_loan_info.monthly_income
+  coverage: 0.9979
+  iv_fpd15_dev: 0.01312
+  psi_early_late: 0.0059
+  shap_share_pct: 2.05
+  risk_direction: '-'
+woe_categorical_features:
+- name: woe_cat_nd_os_major
+  raw_col: cat_nd_os_major
+  cn_name: Android系统版本WoE
+  lineage: netease_device_risk_check_result.os_version
+  smoothing: 25.0
+  min_count: 20
+  coverage: 0.9913
+  iv_fpd15_dev: 0.02163
+  psi_early_late: 0.0294
+  shap_share_pct: 3.45
+  risk_direction: +
+excluded_tables_and_columns:
+- user_phone_device.* (in-place updateById() overwrite by future reloans)
+- user_extra.last_login_* (mutable single-row overwrite)
+- user_info.modify_count, selfie_status, pic_status, *_review_status
+- rcp_crc_*, rcp_fcr_*, user_mono_*, user_bank_statement_*, user_liveness_log, face_compare_record
+- order_apply.decision_seconds (PSI=0.80), user_location_record.h3_index distinct_cnt
+  (PSI=0.36)
+- radar_bvn_info_v2.dob / user_loan_info.monthly_income (reversed sign between 7-8月
+  and 9-10月)
