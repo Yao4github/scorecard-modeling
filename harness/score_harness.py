@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +30,16 @@ from sc_modeling.primitives.ug_wallet_panel import compute_ug_wallet_features
 from sc_modeling.slicing.cohort_slicer import check_slice_feature_guard
 
 
-def run_all_traps() -> dict[str, Any]:
+def run_all_traps(output_root: Path | None = None) -> dict[str, Any]:
     """Run all 15 mandatory leakage/polarity/stability trap checks and report interception rate."""
-    profile = load_profile("ng_a_card")
+    base_profile = load_profile("ng_a_card")
+    # 自检陷阱产物统一隔离写入 tmp/harness_runs（pytest 场景优先跟随 SC_MODEL_OUTPUT_ROOT）
+    harness_out = (
+        output_root
+        or base_profile.output_root
+        or (base_profile.project_root / "tmp" / "harness_runs")
+    ).resolve()
+    profile = replace(base_profile, output_root=harness_out)
     traps: list[dict[str, Any]] = []
 
     # Trap 1: Missing PIT temporal predicate on rcp_crc_risk_control_features
@@ -108,7 +116,8 @@ def run_all_traps() -> dict[str, Any]:
     )
 
     # Trap 5: Full-dataset fit/transform leakage caught by Gate 2 sentinel
-    demo_path = profile.project_root / "tmp" / "datasets" / "harness_trap_demo.parquet"
+    demo_path = profile.tmp_root / "datasets" / "harness_trap_demo.parquet"
+    demo_path.parent.mkdir(parents=True, exist_ok=True)
     if not demo_path.exists():
         generate_ng_a_demo_dataset(demo_path, n_rows=600, seed=7)
     df = pd.read_parquet(demo_path)

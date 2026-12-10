@@ -400,7 +400,8 @@ def run_auto_fe_loop(
     final_clf = lgb.LGBMClassifier(**DEFAULT_LGB_PARAMS)
     final_clf.fit(x_dev, y_dev)
 
-    art_dir = profile.project_root / "tmp" / "artifacts" / run_id
+    # 产物目录统一携带租户 ID 前缀
+    art_dir = profile.tmp_root / "artifacts" / profile.scoped_dir_name(run_id)
     art_dir.mkdir(parents=True, exist_ok=True)
     meta_dict = build_model_meta_dict(
         clf=final_clf,

@@ -293,7 +293,8 @@ def generate_diagnostics(
             p_bad[i] = res["risk_prob"]
             scores[i] = res["total_score"]
 
-    out_dir = profile.project_root / "tmp" / "diagnostics" / run_id
+    # 诊断图目录统一携带租户 ID 前缀（如 t9_<run_id>）
+    out_dir = profile.tmp_root / "diagnostics" / profile.scoped_dir_name(run_id)
     out_dir.mkdir(parents=True, exist_ok=True)
     champion_compared = p_champ is not None
     mode_tag = "OOS OOF+MV" if evaluation_mode == "out_of_sample_oof_mv" else "IN-SAMPLE WARN"

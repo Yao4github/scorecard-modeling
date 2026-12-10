@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,18 @@ class CardProfile:
     raw: dict[str, Any]
     profile_path: Path
     project_root: Path = PROJECT_ROOT
+    # 可选运行时产物根目录（测试/自检隔离使用；为 None 时回退 project_root）
+    output_root: Path | None = None
+
+    @property
+    def tmp_root(self) -> Path:
+        """返回运行时临时产物根目录（默认 `<project_root>/tmp`，隔离模式下指向 `<output_root>/tmp`）。"""
+        return ((self.output_root or self.project_root) / "tmp").resolve()
+
+    @property
+    def runs_root(self) -> Path:
+        """返回实验账本目录（默认 `<project_root>/runs`，隔离模式下指向 `<output_root>/runs`）。"""
+        return ((self.output_root or self.project_root) / "runs").resolve()
 
     @property
     def champion_meta_path(self) -> Path:
@@ -42,12 +55,15 @@ class CardProfile:
 
     @property
     def default_dataset_path(self) -> Path:
-        return (self.project_root / self.raw["candidate"]["default_dataset_path"]).resolve()
+        rel = str(self.raw["candidate"]["default_dataset_path"])
+        base = (self.output_root or self.project_root) if rel.startswith(("tmp/", "tmp\\")) else self.project_root
+        return (base / rel).resolve()
 
     @property
     def default_multidomain_dir(self) -> Path:
-        rel = self.raw["candidate"].get("default_multidomain_dir", "tmp/datasets/multidomain_demo")
-        return (self.project_root / rel).resolve()
+        rel = str(self.raw["candidate"].get("default_multidomain_dir", "tmp/datasets/multidomain_demo"))
+        base = (self.output_root or self.project_root) if rel.startswith(("tmp/", "tmp\\")) else self.project_root
+        return (base / rel).resolve()
 
     @property
     def enriched_catalog_path(self) -> Path:
@@ -104,6 +120,27 @@ class CardProfile:
         return [int(t) for t in self.raw.get("tenant_ids", [])]
 
     @property
+    def tenant_tag(self) -> str:
+        """生成标准租户标识前缀：单租户如 t9，多租户如 t8_9_200，空配置兜底 t_all。"""
+        ids = sorted({int(t) for t in self.tenant_ids})
+        if not ids:
+            return "t_all"
+        return "t" + "_".join(str(t) for t in ids)
+
+    def scoped_dir_name(self, name: str) -> str:
+        """为结果目录名统一注入租户 ID 前缀（已含该租户标识时幂等原样返回）。"""
+        clean = str(name).strip().strip("/\\")
+        tag = self.tenant_tag
+        if (
+            clean == tag
+            or clean.startswith(f"{tag}_")
+            or f"_{tag}_" in clean
+            or clean.endswith(f"_{tag}")
+        ):
+            return clean
+        return f"{tag}_{clean}" if clean else tag
+
+    @property
     def routing_scene(self) -> str:
         return str(self.raw.get("routing_scene", "ng_first_loan_a"))
 
@@ -155,9 +192,19 @@ class CardProfile:
         return dict(self.raw["stop_conditions"])
 
 
-def load_profile(profile_name: str, project_root: Path | None = None) -> CardProfile:
+def load_profile(
+    profile_name: str,
+    project_root: Path | None = None,
+    output_root: Path | None = None,
+) -> CardProfile:
     """Load `profiles/<profile_name>.yaml` and validate required sections."""
     root = (project_root or PROJECT_ROOT).resolve()
+    env_out = os.environ.get("SC_MODEL_OUTPUT_ROOT", "").strip()
+    resolved_output_root = (
+        output_root.resolve()
+        if output_root is not None
+        else (Path(env_out).resolve() if env_out else None)
+    )
     candidate = Path(profile_name)
     if candidate.suffix in (".yaml", ".yml") and candidate.exists():
         profile_path = candidate.resolve()
@@ -189,4 +236,5 @@ def load_profile(profile_name: str, project_root: Path | None = None) -> CardPro
         raw=raw,
         profile_path=profile_path,
         project_root=root,
+        output_root=resolved_output_root,
     )

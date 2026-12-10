@@ -166,7 +166,7 @@ woe_categorical_features:
 
     base_profile = load_profile("ng_pre_fraud")
     test_profile: CardProfile = replace(base_profile, card_id="pytest_loop_v2")
-    vault_path = test_profile.project_root / "tmp" / "oot_vault" / "pytest_loop_v2_oot_indices.json"
+    vault_path = test_profile.tmp_root / "oot_vault" / "pytest_loop_v2_oot_indices.json"
     vault_path.parent.mkdir(parents=True, exist_ok=True)
     locked_oot = {
         "card_id": "pytest_loop_v2",

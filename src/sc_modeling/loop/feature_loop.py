@@ -362,7 +362,8 @@ def run_multidomain_feature_loop(
             "lineage": fmeta.get("lineage", []),
         }
 
-    art_dir = profile.project_root / "tmp" / "artifacts" / run_id
+    # 产物目录统一携带租户 ID 前缀
+    art_dir = profile.tmp_root / "artifacts" / profile.scoped_dir_name(run_id)
     art_dir.mkdir(parents=True, exist_ok=True)
     cand_meta_path = art_dir / "model_meta.json"
     cand_meta_path.write_text(json.dumps(meta_dict, ensure_ascii=False, indent=2), encoding="utf-8")

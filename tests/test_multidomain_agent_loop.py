@@ -70,7 +70,7 @@ def test_multidomain_eda_and_automated_mine_loop(tmp_path: Path) -> None:
 
     assert cli_main(["eda", "--profile", "ng_a_card", "--dataset-dir", str(ds_dir), "--run-id", "pytest_eda"]) == 0
     profile = load_profile("ng_a_card")
-    eda_json = profile.project_root / "tmp" / "eda" / "pytest_eda" / "eda_report.json"
+    eda_json = profile.tmp_root / "eda" / profile.scoped_dir_name("pytest_eda") / "eda_report.json"
     assert eda_json.exists()
     eda_payload = json.loads(eda_json.read_text(encoding="utf-8"))
     assert set(eda_payload["domain_coverage"].keys()) == {"crc", "device", "fcr", "location"}
@@ -93,7 +93,7 @@ def test_multidomain_eda_and_automated_mine_loop(tmp_path: Path) -> None:
     )
     assert rc == 0
 
-    summary_path = profile.project_root / "tmp" / "artifacts" / run_id / "loop_summary.json"
+    summary_path = profile.tmp_root / "artifacts" / profile.scoped_dir_name(run_id) / "loop_summary.json"
     assert summary_path.exists()
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["parity"]["passed"] is True

@@ -18,7 +18,7 @@ def resolve_trace_path(profile: CardProfile, override_path: Path | None = None) 
     env_path = os.environ.get("SC_MODEL_TRACE_FILE", "").strip()
     if env_path:
         return Path(env_path).resolve()
-    return (profile.project_root / "tmp" / "traces" / f"{profile.card_id}_trace.jsonl").resolve()
+    return (profile.tmp_root / "traces" / f"{profile.card_id}_trace.jsonl").resolve()
 
 
 def record_cli_trace(

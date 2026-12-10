@@ -128,20 +128,29 @@ def run_trace_eval_suite() -> dict[str, Any]:
     }
 
 
-def _make_bench_profile(base_profile: CardProfile, suffix: str) -> CardProfile:
-    return replace(base_profile, card_id=f"bench_harness_{suffix}")
+def _make_bench_profile(base_profile: CardProfile, suffix: str, output_root: Path) -> CardProfile:
+    # 为每个基准构造独立 card_id 并挂载隔离 output_root
+    return replace(base_profile, card_id=f"bench_harness_{suffix}", output_root=output_root)
 
 
-def run_macro_e2e_benchmarks(work_dir: Path | None = None) -> dict[str, Any]:
+def run_macro_e2e_benchmarks(
+    work_dir: Path | None = None,
+    output_root: Path | None = None,
+) -> dict[str, Any]:
     """Run 3 fixed-seed macro end-to-end modeling + critic benchmarks."""
     base_profile = load_profile("ng_pre_fraud")
-    bench_root = (work_dir or (base_profile.project_root / "tmp" / "harness" / "benchmarks")).resolve()
+    harness_out = (
+        output_root
+        or base_profile.output_root
+        or (base_profile.project_root / "tmp" / "harness_runs")
+    ).resolve()
+    bench_root = (work_dir or (harness_out / "benchmarks")).resolve()
     bench_root.mkdir(parents=True, exist_ok=True)
     tasks: list[dict[str, Any]] = []
 
     # Benchmark 1: Clean learnable signal -> model-loop + critic-check
-    p1 = _make_bench_profile(base_profile, "clean")
-    vault1 = p1.project_root / "tmp" / "oot_vault" / f"{p1.card_id}_oot_indices.json"
+    p1 = _make_bench_profile(base_profile, "clean", output_root=harness_out)
+    vault1 = p1.tmp_root / "oot_vault" / f"{p1.card_id}_oot_indices.json"
     try:
         rng1 = np.random.default_rng(1001)
         n1 = 1200
@@ -199,8 +208,8 @@ def run_macro_e2e_benchmarks(work_dir: Path | None = None) -> dict[str, Any]:
             vault1.unlink()
 
     # Benchmark 2: Drift/reversal feature automatically filtered by strict_stability=True
-    p2 = _make_bench_profile(base_profile, "drift")
-    vault2 = p2.project_root / "tmp" / "oot_vault" / f"{p2.card_id}_oot_indices.json"
+    p2 = _make_bench_profile(base_profile, "drift", output_root=harness_out)
+    vault2 = p2.tmp_root / "oot_vault" / f"{p2.card_id}_oot_indices.json"
     try:
         rng2 = np.random.default_rng(2002)
         n2 = 1200
@@ -255,8 +264,8 @@ def run_macro_e2e_benchmarks(work_dir: Path | None = None) -> dict[str, Any]:
             vault2.unlink()
 
     # Benchmark 3: Low-SNR pre-fraud simulation with categorical WoE + 3-label ablation
-    p3 = _make_bench_profile(base_profile, "lowsnr")
-    vault3 = p3.project_root / "tmp" / "oot_vault" / f"{p3.card_id}_oot_indices.json"
+    p3 = _make_bench_profile(base_profile, "lowsnr", output_root=harness_out)
+    vault3 = p3.tmp_root / "oot_vault" / f"{p3.card_id}_oot_indices.json"
     try:
         rng3 = np.random.default_rng(3003)
         n3 = 1200
@@ -354,14 +363,18 @@ def run_full_harness_scorecard(
     output_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run full Layer 4 Harness Scorecard (15 Traps + 3 Macro E2E Benchmarks + 3 Trace Evals)."""
-    root = load_profile("ng_a_card").project_root
-    trap_res = run_all_traps()
+    base_profile = load_profile("ng_a_card")
+    harness_out = (
+        base_profile.output_root
+        or (base_profile.project_root / "tmp" / "harness_runs")
+    ).resolve()
+    trap_res = run_all_traps(output_root=harness_out)
 
     if traps_only:
         e2e_res: dict[str, Any] = {"passed": True, "skipped": True, "total_benchmarks": 0, "passed_benchmarks": 0, "benchmarks": []}
         trace_res: dict[str, Any] = {"passed": True, "skipped": True, "total_cases": 0, "passed_cases": 0, "cases": []}
     else:
-        e2e_res = run_macro_e2e_benchmarks(work_dir=root / "tmp" / "harness" / "benchmarks")
+        e2e_res = run_macro_e2e_benchmarks(work_dir=harness_out / "benchmarks", output_root=harness_out)
         trace_res = run_trace_eval_suite()
 
     overall_passed = bool(trap_res["passed"]) and bool(e2e_res["passed"]) and bool(trace_res["passed"])
@@ -379,7 +392,7 @@ def run_full_harness_scorecard(
         "trace_evals": trace_res,
     }
 
-    target = Path(output_path).resolve() if output_path else (root / "tmp" / "harness" / "harness_scorecard.json")
+    target = Path(output_path).resolve() if output_path else (harness_out / "harness_scorecard.json")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(scorecard, ensure_ascii=False, indent=2), encoding="utf-8")
     scorecard["scorecard_path"] = str(target)

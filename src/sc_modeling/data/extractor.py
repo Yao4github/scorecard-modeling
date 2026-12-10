@@ -122,7 +122,7 @@ def extract_domains_from_db(
 
     cfg = resolve_db_config(profile, env=env)
     default_dir = (
-        profile.project_root / "tmp" / "datasets" / env / profile.card_id
+        profile.tmp_root / "datasets" / env / profile.card_id
         if env in ("test", "prod")
         else profile.default_multidomain_dir
     )

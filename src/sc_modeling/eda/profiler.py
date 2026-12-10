@@ -206,7 +206,8 @@ def run_multidomain_eda(
             }
         )
 
-    out_dir = profile.project_root / "tmp" / "eda" / run_id
+    # EDA 报告目录统一携带租户 ID 前缀
+    out_dir = profile.tmp_root / "eda" / profile.scoped_dir_name(run_id)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Cohort slicing & post-loan attribution (if domain_slices.parquet exists)

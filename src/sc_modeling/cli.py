@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -185,6 +186,9 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     profile = load_profile(args.profile)
+    # 独立运行 score-harness 时将 trace 与产物隔离到 tmp/harness_runs，避免污染正式目录
+    if args.command == "score-harness" and profile.output_root is None:
+        profile = replace(profile, output_root=(profile.project_root / "tmp" / "harness_runs").resolve())
 
     args_summary: dict[str, Any] = {
         k: (str(v) if isinstance(v, Path) else v)
@@ -281,7 +285,8 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
             y=bundle.spine_df["label_bad"].to_numpy(),
             slice_dims=dims,
         )
-        out_dir = profile.project_root / "tmp" / "eda" / args.run_id
+        # 切片 EDA 目录统一携带租户 ID 前缀
+        out_dir = profile.tmp_root / "eda" / profile.scoped_dir_name(args.run_id)
         out_dir.mkdir(parents=True, exist_ok=True)
         heatmap = plot_sliced_iv_heatmap(
             s_res.get("feature_heterogeneity", []),

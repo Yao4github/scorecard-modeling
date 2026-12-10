@@ -109,7 +109,7 @@ def build_time_splits(
     oot_raw = sorted_df.iloc[oot_start:].copy()
 
     # Persist Locked OOT indices in isolated vault; Dev/Maker flows never read OOT rows
-    vault_dir = profile.project_root / "tmp" / "oot_vault"
+    vault_dir = profile.tmp_root / "oot_vault"
     vault_dir.mkdir(parents=True, exist_ok=True)
     vault_path = vault_dir / f"{profile.card_id}_oot_indices.json"
     oot_ids = (
@@ -263,7 +263,7 @@ def append_experiment_ledger(
     record: dict[str, Any],
 ) -> Path:
     """Append a structured experiment record to `runs/<card_id>_ledger.jsonl`."""
-    runs_dir = profile.project_root / "runs"
+    runs_dir = profile.runs_root
     runs_dir.mkdir(parents=True, exist_ok=True)
     ledger_path = runs_dir / f"{profile.card_id}_experiment_ledger.jsonl"
     with ledger_path.open("a", encoding="utf-8") as fh:
@@ -356,7 +356,8 @@ def evaluate_round(
     p_meta = clf.predict_proba(x_meta)[:, 1]
     meta_metrics = compute_metrics(y_meta, p_meta)
 
-    art_dir = profile.project_root / "tmp" / "artifacts" / run_id
+    # 产物目录统一携带租户 ID 前缀
+    art_dir = profile.tmp_root / "artifacts" / profile.scoped_dir_name(run_id)
     art_dir.mkdir(parents=True, exist_ok=True)
     meta_dict = build_model_meta_dict(
         clf=clf,

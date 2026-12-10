@@ -61,7 +61,7 @@ def test_end_to_end_ng_a_dual_loop(tmp_path: Path) -> None:
     assert eval_rc == 0, "Expected strong inquiry & overdue candidates to KEEP on synthetic dataset"
 
     profile = load_profile("ng_a_card")
-    art_dir = profile.project_root / "tmp" / "artifacts" / run_id
+    art_dir = profile.tmp_root / "artifacts" / profile.scoped_dir_name(run_id)
     cand_meta = art_dir / "model_meta.json"
     golden_path = art_dir / "parity_golden.parquet"
     assert cand_meta.exists()
@@ -98,7 +98,7 @@ def test_end_to_end_ng_a_dual_loop(tmp_path: Path) -> None:
         )
         == 0
     )
-    diag_dir = profile.project_root / "tmp" / "diagnostics" / run_id
+    diag_dir = profile.tmp_root / "diagnostics" / profile.scoped_dir_name(run_id)
     for png_name in (
         "01_monthly_ks_auc.png",
         "02_feature_contrib_top20.png",

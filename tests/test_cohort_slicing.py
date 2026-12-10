@@ -60,7 +60,7 @@ def test_slice_mine_and_loop_sliced_evaluation(tmp_path: Path) -> None:
     )
 
     profile = load_profile("ng_a_card")
-    report_path = profile.project_root / "tmp" / "eda" / run_id / "slice_mine_report.json"
+    report_path = profile.tmp_root / "eda" / profile.scoped_dir_name(run_id) / "slice_mine_report.json"
     assert report_path.exists()
     report = json.loads(report_path.read_text(encoding="utf-8"))
 
@@ -101,7 +101,7 @@ def test_slice_mine_and_loop_sliced_evaluation(tmp_path: Path) -> None:
         == 0
     )
     loop_summary = json.loads(
-        (profile.project_root / "tmp" / "artifacts" / loop_id / "loop_summary.json").read_text(encoding="utf-8")
+        (profile.tmp_root / "artifacts" / profile.scoped_dir_name(loop_id) / "loop_summary.json").read_text(encoding="utf-8")
     )
     assert loop_summary["sliced_evaluation"] is not None
     assert "mob_band" in loop_summary["sliced_evaluation"]["slices"]

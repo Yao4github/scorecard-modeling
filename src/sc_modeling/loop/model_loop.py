@@ -364,7 +364,7 @@ def _prepare_non_oot_splits(
     profile: CardProfile,
 ) -> tuple[TimeSplitBundle, bool, int]:
     """Prepare chronological Dev folds & Meta-Val strictly excluding any pre-locked OOT vault."""
-    vault_path = profile.project_root / "tmp" / "oot_vault" / f"{profile.card_id}_oot_indices.json"
+    vault_path = profile.tmp_root / "oot_vault" / f"{profile.card_id}_oot_indices.json"
     time_col = "anchor_time" if "anchor_time" in df.columns else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
     nat_col = profile.natural_person_col.split(".")[-1]
     if "natural_person_id" in df.columns:
@@ -961,7 +961,8 @@ def run_model_loop(
     champ_clf = lgb.LGBMClassifier(**champ_params)
     champ_clf.fit(x_full_tr, y_train_full)
 
-    art_dir = profile.project_root / "tmp" / "artifacts" / run_id
+    # 产物目录统一携带租户 ID 前缀（如 t9_<run_id>），避免多租户实验结果混淆
+    art_dir = profile.tmp_root / "artifacts" / profile.scoped_dir_name(run_id)
     art_dir.mkdir(parents=True, exist_ok=True)
     champ_fold_clfs, champ_clf_mv = lgbm_models[best_lgbm_fam]
     oos_eval_path = _export_oos_eval_preds(

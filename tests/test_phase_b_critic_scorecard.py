@@ -63,7 +63,7 @@ woe_categorical_features:
     )
 
     test_profile: CardProfile = replace(load_profile("ng_pre_fraud"), card_id="pytest_critic_v2")
-    vault_path = test_profile.project_root / "tmp" / "oot_vault" / f"{test_profile.card_id}_oot_indices.json"
+    vault_path = test_profile.tmp_root / "oot_vault" / f"{test_profile.card_id}_oot_indices.json"
     try:
         res = run_model_loop(
             profile=test_profile,
@@ -180,7 +180,7 @@ def test_cli_score_harness_and_critic_check_record_traces(
     ds_path = tmp_path / "cli_crit.parquet"
     df.to_parquet(ds_path, index=False)
     prof = replace(load_profile("ng_pre_fraud"), card_id="pytest_cli_critic")
-    vault_p = prof.project_root / "tmp" / "oot_vault" / f"{prof.card_id}_oot_indices.json"
+    vault_p = prof.tmp_root / "oot_vault" / f"{prof.card_id}_oot_indices.json"
     try:
         mres = run_model_loop(
             profile=prof,
@@ -254,7 +254,7 @@ def test_critic_gate_blocks_in_sample_when_oos_preds_missing(tmp_path: Path) -> 
     ds_path = tmp_path / "insample_block.parquet"
     df.to_parquet(ds_path, index=False)
     prof = replace(load_profile("ng_pre_fraud"), card_id="pytest_oos_block")
-    vault_p = prof.project_root / "tmp" / "oot_vault" / f"{prof.card_id}_oot_indices.json"
+    vault_p = prof.tmp_root / "oot_vault" / f"{prof.card_id}_oot_indices.json"
     try:
         mres = run_model_loop(
             profile=prof,
@@ -306,3 +306,70 @@ numeric_features:
     parsed = _parse_recipe(rec_path, None, list(df.columns), df)
     assert parsed["features"] == ["d3_credit_hour", "d4_req_loan_amount"]
     assert parsed["monotone_constraints"] == [0, -1]
+
+
+def test_model_result_dirs_include_tenant_id_prefix(tmp_path: Path) -> None:
+    """校验单租户、多租户目录名自动带租户前缀且满足幂等，且模型/诊断产物目录均已对齐。"""
+    ng_pf = load_profile("ng_pre_fraud")
+    ng_b = load_profile("ng_order_b")
+    ug_b = load_profile("ug_order_b")
+
+    assert ng_pf.tenant_tag == "t9"
+    assert ng_pf.scoped_dir_name("ng_pre_fraud_v1") == "t9_ng_pre_fraud_v1"
+    assert ng_pf.scoped_dir_name("t9_ng_pre_fraud_v1") == "t9_ng_pre_fraud_v1"
+    assert ng_b.scoped_dir_name("v1_0_ng_order_b_test") == "t8_9_200_v1_0_ng_order_b_test"
+    assert ug_b.scoped_dir_name("v1_0_ug_order_b_test") == "t85_89_90_91_92_v1_0_ug_order_b_test"
+
+    rng = np.random.default_rng(777)
+    n = 1200
+    x1 = rng.normal(0.0, 1.0, size=n)
+    x2 = rng.normal(0.0, 1.0, size=n)
+    prob = 1.0 / (1.0 + np.exp(-(-0.1 + 0.8 * x1 - 0.6 * x2)))
+    df = pd.DataFrame(
+        {
+            "order_id": np.arange(1, n + 1),
+            "anchor_time": pd.date_range("2026-01-01", periods=n, freq="6h"),
+            "bvn_number": [f"402{i:08d}" for i in range(n)],
+            "f1": x1,
+            "f2": x2,
+            "label_bad": (rng.uniform(0.0, 1.0, size=n) < prob).astype(int),
+        }
+    )
+    ds_path = tmp_path / "synth_tenant_dir.parquet"
+    df.to_parquet(ds_path, index=False)
+
+    rec_path = tmp_path / "tenant_rec.yaml"
+    rec_path.write_text(
+        "recipe_id: tenant_dir_rec\nnumeric_features:\n  - name: f1\n    risk_direction: +\n  - name: f2\n    risk_direction: '-'\n",
+        encoding="utf-8",
+    )
+
+    profile = replace(ng_pf, card_id="pytest_tenant_prefix_card")
+    run_id = "pytest_tenant_prefix_check"
+    vault_p = profile.tmp_root / "oot_vault" / f"{profile.card_id}_oot_indices.json"
+    try:
+        res = run_model_loop(
+            profile=profile,
+            dataset_path=ds_path,
+            recipe_path=rec_path,
+            families=["lgbm_gam", "woe_lr"],
+            strict_stability=False,
+            write_ledger=False,
+            run_id=run_id,
+        )
+        art_dir = Path(res["artifacts"]["artifact_dir"])
+        assert art_dir.name == "t9_pytest_tenant_prefix_check"
+        assert art_dir.is_relative_to(tmp_path)
+        diag = generate_diagnostics(
+            df=df,
+            profile=profile,
+            meta_path=Path(res["artifacts"]["model_meta_path"]),
+            recipe_path=rec_path,
+            run_id=run_id,
+        )
+        diag_dir = Path(diag["summary_path"]).parent
+        assert diag_dir.name == "t9_pytest_tenant_prefix_check"
+        assert diag_dir.is_relative_to(tmp_path)
+    finally:
+        if vault_p.exists():
+            vault_p.unlink()

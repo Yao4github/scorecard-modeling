@@ -28,7 +28,7 @@ def release_on_locked_oot(
     publish_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Unlock Locked OOT once, evaluate Challenger vs Champion, verify parity, and export bundle."""
-    vault_path = profile.project_root / "tmp" / "oot_vault" / f"{profile.card_id}_oot_indices.json"
+    vault_path = profile.tmp_root / "oot_vault" / f"{profile.card_id}_oot_indices.json"
     if not vault_path.exists():
         raise FileNotFoundError(f"OOT vault not found ({vault_path}). Run evaluate first.")
 
@@ -85,7 +85,8 @@ def release_on_locked_oot(
     swap_in = (~cand_reject) & champ_reject
     swap_out = cand_reject & (~champ_reject)
 
-    release_dir = profile.project_root / "tmp" / "release" / version
+    # 发布包目录统一携带租户 ID 前缀（如 t9_<version> / t8_9_200_<version>）
+    release_dir = profile.tmp_root / "release" / profile.scoped_dir_name(version)
     release_dir.mkdir(parents=True, exist_ok=True)
     out_meta = dict(meta)
     out_meta["model_version"] = version
@@ -160,7 +161,7 @@ def release_multidomain_on_locked_oot(
     publish_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Unlock Locked OOT once for multi-domain auto-fe models and export full production bundle."""
-    vault_path = profile.project_root / "tmp" / "oot_vault" / f"{profile.card_id}_oot_indices.json"
+    vault_path = profile.tmp_root / "oot_vault" / f"{profile.card_id}_oot_indices.json"
     if not vault_path.exists():
         raise FileNotFoundError(f"OOT vault not found ({vault_path}). Run auto-fe first.")
 
@@ -250,7 +251,8 @@ def release_multidomain_on_locked_oot(
             }
             champ_status = "compared"
 
-    release_dir = profile.project_root / "tmp" / "release" / version
+    # 发布包目录统一携带租户 ID 前缀（如 t9_<version> / t8_9_200_<version>）
+    release_dir = profile.tmp_root / "release" / profile.scoped_dir_name(version)
     release_dir.mkdir(parents=True, exist_ok=True)
     out_meta = dict(meta)
     out_meta["model_version"] = version
