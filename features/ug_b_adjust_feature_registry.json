@@ -1,0 +1,61 @@
+{
+  "card_id": "ug_b_adjust",
+  "country": "UG",
+  "anchor_type": "settlement_adjust",
+  "features": {
+    "hist_settled_cnt": {
+      "cn_name": "截至结清锚点累计已结清笔数",
+      "lineage": "order_apply.last_refund_time",
+      "type": "numeric",
+      "monotone_constraint": -1
+    },
+    "prev_hold_days": {
+      "cn_name": "最近结清订单实际用款天数",
+      "lineage": "order_apply.loan_time, order_apply.last_refund_time",
+      "type": "numeric",
+      "monotone_constraint": 0
+    },
+    "ug_mom_deposit_amt_6m": {
+      "cn_name": "6月内MoMo钱包存入金额",
+      "lineage": "radar_dt_phill_customer_202411.mom_deposit_amt_6m",
+      "type": "numeric",
+      "monotone_constraint": -1
+    },
+    "hist_avg_reborrow_interval_hours": {
+      "cn_name": "历史相邻复借平均间隔(小时)",
+      "lineage": "order_apply.create_time, order_apply.last_refund_time",
+      "type": "numeric",
+      "monotone_constraint": -1
+    },
+    "user_age_years": {
+      "cn_name": "用户年龄(岁)",
+      "lineage": "user_info.birthday, order_apply.last_refund_time",
+      "type": "numeric",
+      "monotone_constraint": -1
+    },
+    "ug_mom_p2p_send_amt_3m": {
+      "cn_name": "3月内P2P转出金额",
+      "lineage": "radar_dt_phill_customer_202411.mom_p2p_send_amt_3m",
+      "type": "numeric",
+      "monotone_constraint": -1
+    },
+    "hist_recent3_avg_overdue_days": {
+      "cn_name": "近3笔结清平均逾期天数",
+      "lineage": "order_apply.last_refund_time, order_apply.first_must_refund_time",
+      "type": "numeric",
+      "monotone_constraint": 1
+    },
+    "ug_gsm_nrd": {
+      "cn_name": "GSM入网日期(YYYYMMDD)",
+      "lineage": "radar_dt_phill_customer_202411.gsm_nrd",
+      "type": "numeric",
+      "monotone_constraint": 1
+    },
+    "prev_amt_surge_vs_avg": {
+      "cn_name": "最近结清本金相对历史均值增幅比",
+      "lineage": "order_apply.loan_amount",
+      "type": "numeric",
+      "monotone_constraint": 0
+    }
+  }
+}

@@ -403,6 +403,33 @@ def _load_loop_frame(
             combined = pd.concat([spine.reset_index(drop=True), feat_df.drop(columns=dup_cols).reset_index(drop=True)], axis=1)
             return combined, cn_names
 
+        if profile.card_id == "ug_b_adjust" or "ug_b_adjust_transforms" in transforms_mod:
+            # UG 租户 89/90/91 结清调额 B 卡多域加载分支：优先直读已对齐的 modeling_table.parquet，缺失时无状态重建
+            from features.ug_b_adjust_transforms import (
+                FEATURE_CN_NAMES as UG_B_CN_NAMES,
+                build_ug_b_adjust_feature_frame,
+            )
+
+            cn_names.update(UG_B_CN_NAMES)
+            mt_path = ds_dir / "modeling_table.parquet"
+            if mt_path.exists():
+                return pd.read_parquet(mt_path), cn_names
+
+            spine = pd.read_parquet(ds_dir / "spine.parquet")
+            spine["anchor_time"] = pd.to_datetime(spine["anchor_time"])
+            spine = spine.sort_values(["anchor_time", "order_id"], kind="mergesort").reset_index(drop=True)
+            eval_path = ds_dir / "domain_eval_labels.parquet"
+            if eval_path.exists():
+                eval_df = pd.read_parquet(eval_path)
+                extra_cols = [c for c in ("fpd1", "fpd7", "fpd15", "fpd30") if c in eval_df.columns and c not in spine.columns]
+                if extra_cols:
+                    spine = spine.merge(eval_df[["order_id"] + extra_cols], on="order_id", how="left")
+
+            feat_df, _, _ = build_ug_b_adjust_feature_frame(ds_dir)
+            dup_cols = [c for c in feat_df.columns if c in spine.columns]
+            combined = pd.concat([spine.reset_index(drop=True), feat_df.drop(columns=dup_cols).reset_index(drop=True)], axis=1)
+            return combined, cn_names
+
         bundle = load_multidomain_bundle(ds_dir)
         combined = pd.concat(
             [

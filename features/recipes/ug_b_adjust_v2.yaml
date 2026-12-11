@@ -1,0 +1,92 @@
+recipe_id: ug_b_adjust_v2
+country: UG
+tenant_ids:
+- 89
+- 90
+- 91
+anchor_type: settlement_adjust
+description: Uganda Tenants 89/90/91 Reloan Settlement-Adjust B-Card V2 Clean Recipe
+  (prev_hold_days clipped >= 0.0 and monotone_constraint decoupled to 0 per U-shaped empirical risk around due date; strictly PIT <= T_settle, zero NG tables, low PSI <= 0.20).
+numeric_features:
+- name: hist_settled_cnt
+  cn_name: 截至结清锚点累计已结清笔数
+  lineage: order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.72954
+  psi_early_recent: 0.0647
+  within_tier_rho: -0.0814
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: prev_hold_days
+  cn_name: 最近结清订单实际用款天数
+  lineage: order_apply.loan_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.08389
+  psi_early_recent: 0.0222
+  within_tier_rho: 0.1096
+  risk_direction: '+'
+  monotone_constraint: 0
+- name: ug_mom_deposit_amt_6m
+  cn_name: 6月内MoMo钱包存入金额
+  lineage: radar_dt_phill_customer_202411.mom_deposit_amt_6m
+  coverage: 0.8645
+  iv_dev: 0.30771
+  psi_early_recent: 0.0167
+  within_tier_rho: -0.1008
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_avg_reborrow_interval_hours
+  cn_name: 历史相邻复借平均间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 0.7832
+  iv_dev: 0.48299
+  psi_early_recent: 0.0242
+  within_tier_rho: -0.0724
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: user_age_years
+  cn_name: 用户年龄(岁)
+  lineage: user_info.birthday, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.20219
+  psi_early_recent: 0.0087
+  within_tier_rho: -0.0922
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ug_mom_p2p_send_amt_3m
+  cn_name: 3月内P2P转出金额
+  lineage: radar_dt_phill_customer_202411.mom_p2p_send_amt_3m
+  coverage: 0.8645
+  iv_dev: 0.3004
+  psi_early_recent: 0.0019
+  within_tier_rho: -0.113
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_recent3_avg_overdue_days
+  cn_name: 近3笔结清平均逾期天数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.0231
+  psi_early_recent: 0.012
+  within_tier_rho: 0.0794
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: ug_gsm_nrd
+  cn_name: GSM入网日期(YYYYMMDD)
+  lineage: radar_dt_phill_customer_202411.gsm_nrd
+  coverage: 0.8606
+  iv_dev: 0.20371
+  psi_early_recent: 0.0062
+  within_tier_rho: 0.089
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: prev_amt_surge_vs_avg
+  cn_name: 最近结清本金相对历史均值增幅比
+  lineage: order_apply.loan_amount
+  coverage: 1.0
+  iv_dev: 0.19691
+  psi_early_recent: 0.0573
+  within_tier_rho: 0.0751
+  risk_direction: '-'
+  monotone_constraint: 0
+woe_categorical_features: []
