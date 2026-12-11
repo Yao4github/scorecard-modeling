@@ -1,0 +1,137 @@
+recipe_id: ng_t9_b_order_v2_1
+country: NG
+tenant_id: 9
+anchor_type: order_approval
+description: Nigeria Tenant 9 (E4moni) Reloan Order-Approval B-Card V2.1 Clean Recipe
+  (strictly PIT <= T_order, hours_since_last_rejected_apply purged for PSI>0.25, anti-Simpson
+  within-tier & sign-consistency vetted, collinearity < 0.85, all-stable PSI).
+selection_summary:
+  n_total_features: 12
+  n_numeric: 12
+  n_woe_categorical: 0
+  oot_locked_count: 3137
+  composite: 0.628675
+  gam_cv_auc: 0.64463
+  gam_cv_ks: 0.20972
+  gam_within_tier_auc: 0.60975
+  gam_max_gain_share: 0.2425
+  d2_cv_auc: 0.64792
+  d2_cv_ks: 0.21967
+  d2_within_tier_auc: 0.6124
+  d2_max_gain_share: 0.2034
+numeric_features:
+- name: hist_early_repay_cnt
+  cn_name: 历史提前结清笔数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.14414
+  psi_early_recent: 0.0072
+  within_tier_rho: -0.0649
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hours_since_last_settle
+  cn_name: 距上次结清复借间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.03805
+  psi_early_recent: 0.0416
+  within_tier_rho: -0.0661
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: apply_is_full_utilization
+  cn_name: 当笔是否满额借款(>=99.9%)
+  lineage: order_apply.loan_amount, rcp_product_credit.credit_limit
+  coverage: 0.9999
+  iv_dev: 0.11328
+  psi_early_recent: 0.0
+  within_tier_rho: 0.0949
+  risk_direction: +
+  monotone_constraint: 1
+- name: prev_overdue_hours
+  cn_name: 最近结清订单精确逾期小时数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.02272
+  psi_early_recent: 0.0322
+  within_tier_rho: 0.0713
+  risk_direction: +
+  monotone_constraint: 1
+- name: hist_last_reborrow_interval_hours
+  cn_name: 上次历史复借间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 0.638
+  iv_dev: 0.09984
+  psi_early_recent: 0.0441
+  within_tier_rho: -0.0771
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_settled_cnt
+  cn_name: 截至提单累计已结清笔数
+  lineage: order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.13433
+  psi_early_recent: 0.002
+  within_tier_rho: -0.0419
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ui_monthly_income
+  cn_name: 申报月收入
+  lineage: user_info.monthly_income
+  coverage: 0.9629
+  iv_dev: 0.01904
+  psi_early_recent: 0.0192
+  within_tier_rho: -0.0483
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: between_settle_order_rejected_cnt
+  cn_name: 结清后至提单间未放款/被拒次数
+  lineage: order_apply.create_time, order_apply.loan_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.01683
+  psi_early_recent: 0.0
+  within_tier_rho: 0.044
+  risk_direction: +
+  monotone_constraint: 1
+- name: hist_tenure_days
+  cn_name: 首贷至提单借贷账龄(天)
+  lineage: order_apply.loan_time, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.10073
+  psi_early_recent: 0.0473
+  within_tier_rho: -0.0221
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: prev_amt_to_max_ratio
+  cn_name: 最近结清本金占历史最高比
+  lineage: order_apply.loan_amount
+  coverage: 1.0
+  iv_dev: 0.03655
+  psi_early_recent: 0.0102
+  within_tier_rho: 0.0401
+  risk_direction: +
+  monotone_constraint: 1
+- name: user_reg_tenure_days
+  cn_name: 用户注册至提单锚点天数
+  lineage: user_info.create_time, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.07603
+  psi_early_recent: 0.1254
+  within_tier_rho: -0.0292
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: credit_last_day_rate
+  cn_name: 最新授信日利率
+  lineage: rcp_product_credit.credit_day_rate
+  coverage: 0.9999
+  iv_dev: 0.01617
+  psi_early_recent: 0.0
+  within_tier_rho: -0.0243
+  risk_direction: '-'
+  monotone_constraint: -1
+woe_categorical_features: []
+excluded_tables_and_columns:
+- order_apply.coupon_amount (mutated on repayment)
+- user_features / user_phone_device.* / user_extra.last_login_* / rcp_crc_risk_control_features.*
+- device_risk_record.* / user_mono_account.* (<=0.11% coverage in Tenant 9)
+- user_liveness_log.* / face_compare_record.* / loc_* (rollout collection-switch bias)
+- high-PSI absolute credit_limit & loan_amount columns

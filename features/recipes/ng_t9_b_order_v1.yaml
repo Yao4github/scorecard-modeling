@@ -1,0 +1,128 @@
+recipe_id: ng_t9_b_order_v1
+country: NG
+tenant_id: 9
+anchor_type: order_approval
+description: Nigeria Tenant 9 (E4moni) Reloan Order-Approval B-Card V1 Clean Recipe
+  (strictly PIT <= T_order, submission incremental signals + reloan history, anti-Simpson
+  within-tier vetted, collinearity < 0.85, low PSI).
+selection_summary:
+  n_total_features: 11
+  n_numeric: 11
+  n_woe_categorical: 0
+  oot_locked_count: 3137
+  composite: 0.621425
+  gam_cv_auc: 0.63863
+  gam_cv_ks: 0.20252
+  gam_within_tier_auc: 0.59869
+  gam_max_gain_share: 0.3544
+  d2_cv_auc: 0.64355
+  d2_cv_ks: 0.2162
+  d2_within_tier_auc: 0.60484
+  d2_max_gain_share: 0.2775
+numeric_features:
+- name: hist_early_repay_cnt
+  cn_name: 历史提前结清笔数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.14414
+  psi_early_recent: 0.0072
+  within_tier_rho: -0.0649
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hours_since_last_settle
+  cn_name: 距上次结清复借间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.03805
+  psi_early_recent: 0.0416
+  within_tier_rho: -0.0661
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: prev_overdue_hours
+  cn_name: 最近结清订单精确逾期小时数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.02272
+  psi_early_recent: 0.0322
+  within_tier_rho: 0.0713
+  risk_direction: +
+  monotone_constraint: 1
+- name: hist_avg_reborrow_interval_hours
+  cn_name: 历史相邻复借平均间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 0.638
+  iv_dev: 0.12451
+  psi_early_recent: 0.0592
+  within_tier_rho: -0.0868
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: credit_promotion_cnt
+  cn_name: 历史授信提额次数
+  lineage: rcp_product_credit.credit_limit
+  coverage: 0.9999
+  iv_dev: 0.07392
+  psi_early_recent: 0.0167
+  within_tier_rho: 0.0319
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: prev_amt_surge_vs_avg
+  cn_name: 最近结清本金相对历史均值增幅比
+  lineage: order_apply.loan_amount
+  coverage: 1.0
+  iv_dev: 0.01952
+  psi_early_recent: 0.0609
+  within_tier_rho: 0.0607
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: ui_monthly_income
+  cn_name: 申报月收入
+  lineage: user_info.monthly_income
+  coverage: 0.9629
+  iv_dev: 0.01904
+  psi_early_recent: 0.0192
+  within_tier_rho: -0.0483
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hours_since_last_rejected_apply
+  cn_name: 距最近一次未放款/被拒间隔(小时)
+  lineage: order_apply.create_time, order_apply.loan_time
+  coverage: 0.1584
+  iv_dev: 0.01021
+  psi_early_recent: 0.1898
+  within_tier_rho: -0.0604
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: repay_30d_total_attempts
+  cn_name: 近30天还款尝试总次数
+  lineage: order_repay.create_time
+  coverage: 1.0
+  iv_dev: 0.05491
+  psi_early_recent: 0.0416
+  within_tier_rho: 0.0179
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: user_reg_tenure_days
+  cn_name: 用户注册至提单锚点天数
+  lineage: user_info.create_time, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.07603
+  psi_early_recent: 0.1254
+  within_tier_rho: -0.0292
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: days_since_last_device_swap
+  cn_name: 距最近一次换机天数
+  lineage: user_device_update_log.create_time, order_apply.create_time
+  coverage: 0.9955
+  iv_dev: 0.0764
+  psi_early_recent: 0.0647
+  within_tier_rho: -0.0251
+  risk_direction: '-'
+  monotone_constraint: -1
+woe_categorical_features: []
+excluded_tables_and_columns:
+- order_apply.coupon_amount (mutated on repayment)
+- user_features / user_phone_device.* / user_extra.last_login_* / rcp_crc_risk_control_features.*
+- device_risk_record.* / user_mono_account.* (<=0.11% coverage in Tenant 9)
+- user_liveness_log.* / face_compare_record.* / loc_* (rollout collection-switch bias)
+- high-PSI absolute credit_limit & loan_amount columns

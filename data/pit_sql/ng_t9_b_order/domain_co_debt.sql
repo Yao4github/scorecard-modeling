@@ -1,0 +1,35 @@
+-- 域 6a：跨租户 BVN 共债轨迹（严格 < T_order，清空未来结清或放款字段）
+SELECT
+    oa.id AS order_id,
+    oa.create_time AS anchor_time,
+    hist.id AS hist_order_id,
+    hist.tenant_id AS hist_tenant_id,
+    hist.loan_amount AS hist_loan_amount,
+    hist.repay_count AS hist_repay_count,
+    hist.product_id AS hist_product_id,
+    hist.product_period AS hist_product_period,
+    hist.create_time AS hist_create_time,
+    CASE
+        WHEN hist.loan_time IS NOT NULL AND hist.loan_time < oa.create_time
+        THEN hist.loan_time
+        ELSE NULL
+    END AS hist_loan_time,
+    hist.first_must_refund_time AS hist_first_must_refund_time,
+    CASE
+        WHEN hist.last_refund_time IS NOT NULL AND hist.last_refund_time < oa.create_time
+        THEN hist.last_refund_time
+        ELSE NULL
+    END AS hist_last_refund_time
+FROM order_apply AS oa
+INNER JOIN order_apply AS hist
+    ON hist.bvn_no = oa.bvn_no
+    AND hist.tenant_id <> oa.tenant_id
+    AND hist.create_time < oa.create_time
+WHERE oa.tenant_id = 9
+  AND oa.is_usernew = 2
+  AND oa.loan_time IS NOT NULL
+  AND oa.bvn_no IS NOT NULL
+  AND oa.bvn_no <> ''
+  AND oa.create_time >= '2025-12-01 00:00:00'
+  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)
+ORDER BY oa.id ASC, hist.create_time ASC;

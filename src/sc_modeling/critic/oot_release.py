@@ -284,7 +284,7 @@ def release_multidomain_on_locked_oot(
     uses_loop_transforms = (
         ("numeric_features" in raw_recipe)
         or ("woe_categorical_features" in raw_recipe)
-        or (profile.card_id in ("ug_a_prod", "ng_pre_fraud", "ng_t9_b_adjust", "ug_b_adjust"))
+        or (profile.card_id in ("ug_a_prod", "ng_pre_fraud", "ng_t9_b_adjust", "ng_t9_b_order", "ug_b_adjust"))
     )
 
     recipe_meta: dict[str, Any] = {}
