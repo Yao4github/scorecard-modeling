@@ -199,3 +199,12 @@ stop_conditions:
   patience: 5
   same_error_limit: 3
   max_candidates_per_round: 3
+
+monitor:
+  monitor_tenant_ids: [89, 90, 91]
+  online_primary_model: ug_momo_v1
+  entity_key: user_id
+  shadow_is_new_values: [1]
+  order_is_usernew: 1
+  rollout_env_prefix: UG_A_CARD
+  rollout_salt: ug_a_prod_salt_2026

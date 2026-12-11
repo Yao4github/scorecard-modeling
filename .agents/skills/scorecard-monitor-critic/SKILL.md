@@ -44,6 +44,7 @@ description: >-
   - **`ENGINEERING_INCIDENT`**（Parity 偏差、Shadow 覆盖率 `< 95%`、常数/空值输出、延迟飙升）：**`allow_retrain = false`**，立即输出排障清单核查 `scorecard-ng` ETL 与 `rcp_risk_score_shadow_log` 写库；
   - **`TRAFFIC_MIX_SHIFT`**（单一渠道占比/坏账突刺而主渠道稳定）：**`allow_retrain = false`**，提交运营/策略侧排查对应 `gad_source` 投放渠道或调整准入规则；
   - **`MODEL_DECAY`**（全渠道一致区分度衰减或持续 `Score PSI >= 0.25`）：**`allow_retrain = true`**，附上 `retrain_brief.json` 路径，**经人工审批确认后**方可执行 `extract --env prod` → `auto-fe` → `model-loop`。
+- **空流量 / 空 PSI 防误判硬兜底**：若 `daily_report.json` 含 `NO_TRAFFIC`、`primary_unique_entities == 0`、`score_psi is None` 或 4 张诊断图均无有效数据点，即使 `monitor_critic_packet.json` 自动归类为 `MODEL_DECAY` / `allow_retrain = true`，独立 Critic 必须**强制纠偏为 `ENGINEERING_INCIDENT` 并作废 `retrain_brief.json`（`allow_retrain = false`）**，严禁在无主路基线或冷启动极小样本下触发重训。
 
 > **绝对红线**：任何监控结论与 Critic 判决均**严禁自动修改** `scorecard-ng` 环境变量、`TRAFFIC_EXPERIMENT_CONFIG` 或 Nacos 阈值配置；只允许输出配置补丁与重训提案待人工拍板。
 
@@ -56,3 +57,4 @@ description: >-
 - **多租户与非 NG A 卡建监控前置契约**：为 B 卡或 UG 卡种（如 `ug_b_adjust`）配置 `/automation` 前，必须先核对对应 `profiles/<card>.yaml` 已声明完整 `monitor:` 块：`monitor_tenant_ids`、`online_primary_model`（如 `b_ug_modelv1`）、`entity_key`（`user_id` vs `bvn_no`）、`shadow_is_new_values`（兼容 `[0, 2]`）、`order_is_usernew`（复借为 `2`）及 `rollout_env_prefix` / `rollout_salt`。
 - **训练目录前缀与线上监控租户解耦**：新增零样本放量监控租户（如将 `85` 纳入 `89/90/91` 监控）时，**严禁改动 Profile 顶层 `tenant_ids`**（以免改变 `scoped_dir_name()` 路径前缀而找不到已冻结的 `monitor_baseline.json`），必须配置于 `monitor.monitor_tenant_ids`。
 - **UG/B 卡物理隔离与复合实体键去重**：`UG` 或 `entity_key: user_id` 场景严禁触发 `rcp_crc_*` Online Parity 回查及引用 `order_apply.bvn_no`；多租户 `rcp_risk_score_shadow_log` 与 `rcp_risk_score` 覆盖率必须按 `(tenant_id, user_id)` 复合键去重，防止跨租户同 ID 碰撞。
+- **跨工程老模型 `rcp_risk_score.model` 为空与稀疏 `primary_prob` 前置核查**：当老模型位于外部旧工程且不回传模型版本（如 `scorecard-ug` `/predict` 致 `rcp_risk_score.model IS NULL`）或大量用户走无老分短路（`primary_model='*_no_data'`、`primary_prob IS NULL`）时，启用每日/每周监控前必须核对 `rcp_risk_score.model` 真实落库值与 `monitor.online_primary_model` 口径，并警惕 `monitor-daily` 持续误报 `NO_TRAFFIC` 及 `monitor-vintage` 按 `primary_prob NOT NULL` 过滤漏掉无老分客群。
