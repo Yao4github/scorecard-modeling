@@ -53,3 +53,6 @@ description: >-
 - **双节奏拆分**：每日运行 `monitor-daily --env prod --window-days 7`（无标签快检，遇 `YELLOW/RED` 联动 `monitor-diagnose`）；每周运行 `monitor-vintage --env prod --since <Shadow上线日> --horizons 1,7,15`（成熟放款评估与 Canary 晋级裁判）。
 - **最小精确权限授权**：无人值守运行 `sc-model` 时，必须同时授予工作区读写权限、`.venv/bin/sc-model` 与 `uv run sc-model` 精确子命令前缀，以及跨仓只读权限 `read_file(<work-loan>/scorecard-ng)`（用于只读加载 `PurePythonTreePredictor` 与模型元数据），严禁使用通配符授权。
 - **未部署/空表保护**：若 `./tmp/.env.prod` 缺失、从库不可达或 `rcp_risk_score_shadow_log` 尚未建表/无数据，直接如实汇报缺失原因并停止，严禁回退 `--env test` 或伪造监控数据。
+- **多租户与非 NG A 卡建监控前置契约**：为 B 卡或 UG 卡种（如 `ug_b_adjust`）配置 `/automation` 前，必须先核对对应 `profiles/<card>.yaml` 已声明完整 `monitor:` 块：`monitor_tenant_ids`、`online_primary_model`（如 `b_ug_modelv1`）、`entity_key`（`user_id` vs `bvn_no`）、`shadow_is_new_values`（兼容 `[0, 2]`）、`order_is_usernew`（复借为 `2`）及 `rollout_env_prefix` / `rollout_salt`。
+- **训练目录前缀与线上监控租户解耦**：新增零样本放量监控租户（如将 `85` 纳入 `89/90/91` 监控）时，**严禁改动 Profile 顶层 `tenant_ids`**（以免改变 `scoped_dir_name()` 路径前缀而找不到已冻结的 `monitor_baseline.json`），必须配置于 `monitor.monitor_tenant_ids`。
+- **UG/B 卡物理隔离与复合实体键去重**：`UG` 或 `entity_key: user_id` 场景严禁触发 `rcp_crc_*` Online Parity 回查及引用 `order_apply.bvn_no`；多租户 `rcp_risk_score_shadow_log` 与 `rcp_risk_score` 覆盖率必须按 `(tenant_id, user_id)` 复合键去重，防止跨租户同 ID 碰撞。
