@@ -222,3 +222,4 @@ scorecard-modeling/
 * 建模期独立 Critic 审图流：[scorecard-critic/SKILL.md](./.agents/skills/scorecard-critic/SKILL.md)
 * 线上监控 Critic 审图流：[scorecard-monitor-critic/SKILL.md](./.agents/skills/scorecard-monitor-critic/SKILL.md)
 * PDO 分数与 LightGBM 校准规范：[skills/scorecard_lgb_pdo.md](./skills/scorecard_lgb_pdo.md)
+* How Google engineers build production AI agent loops: https://x.com/GoogleCloudTech/status/2129999268446400616
