@@ -97,3 +97,15 @@
 - **硬规矩**：
   - 评审 B 卡 `release-oot` 的 `oot_prob_psi` 时，若与特征 PSI / `ECE` 相悖，必须补充核算 `Meta-Val vs OOT` 与 `Dev 尾窗 vs OOT` 分数 PSI 进行交叉印证；
   - 接入/启用无冠军 B 卡的 `monitor-daily` / `monitor-vintage` 前，必须核对监控查询对 `rcp_risk_score_shadow_log.is_new` 与 `order_apply.is_usernew` 是否兼容 `in (0, 2)`，以及无冠军场景下覆盖率分母的统计口径。
+
+## 14. UG 结清调额 B 卡实战陷阱：负用款天数、0 占位入网日、停投老客租户泛化与钱包双键索引
+- **反模式表现**：
+  1. **负数用款天数与到期 U 型特征强加单调约束**：`order_apply.last_refund_time - order_apply.loan_time` 因极少数时钟回拨/提前入账出现负值（低至 `-2.6` 天），且 `prev_hold_days` 实测呈“临近 7 天到期风险最低、过早闪电借还与逾期晚还均偏高”的 U 型分布，强配 `monotone_constraint: +1` 被 Critic `03_bin_monotonicity.png` 驳回；
+  2. **日期整数列用 `0` 作缺失占位混入老号分箱**：`radar_dt_phill_customer_202411.gsm_nrd` 为 `YYYYMMDD` 整数，线上存在 `0` 占位符；若不清洗为 `NaN`，树模型会将其归入“极老号段（远早于 2007 年）”最左侧低危叶子，污染单调方向；
+  3. **停投新客的小体量高复借租户误判为不可共用或直接照搬拦截百分比**：如 UG 租户 `85`（长期停投首贷、`Tier 7+` 占 `86.9%`）表面整盘坏账率仅 `5.8%–6.9%` 看似异质，实测同梯队违约率与 `89/90/91` 同源且零样本 `AUC = 0.90 / KS = 0.74`，但直接套用 `89/90/91` 的“Top10% 分数线 `<= 625.8`”实际仅拦截 `2.37%`；
+  4. **未命中优先键时全量拉取 `radar_dt_phill_customer_202411.kyc_id_num` 触发断连**：对大量 `NIN` 直接 `IN (136+)` 批量查询极易触发 `Lost connection (2013)`。
+- **硬规矩**：
+  - 实际用款天数（`prev_hold_days` 等时间差特征）离线与线上双端强制执行物理非负清洗 `max(0.0, ...)`；非单调 U 型特征在 Recipe 中必须配 `monotone_constraint: 0`；
+  - `radar_dt_phill_customer_202411.gsm_nrd` 等 `YYYYMMDD` 整型日期在离线变换与线上 ETL 中一律增加下界清洗（`< 19800101.0` 含 `0` 置 `np.nan`）；
+  - 停投新客小体量老客租户推荐执行 **“剔除训练（防样本权重污染）+ Out-of-Tenant 零样本验效 + 线上复用主模型 + 策略按绝对 PDO 分数/违约概率设限（禁止按固定拒单比例强行对齐）”**；
+  - 离线拉取 `radar_dt_phill_customer_202411` 必须先批量走 `kyc_msisdn` 主索引，**仅对未命中手机的剩余极少数 `NIN`** 按 `chunk_size <= 20`（或 `350` 配 `MAX_EXECUTION_TIME` + 断连重连 + 缓存）查 `kyc_id_num`。
