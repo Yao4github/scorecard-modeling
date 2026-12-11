@@ -24,6 +24,7 @@ from sc_modeling.loop.model_loop import _compute_ece, _load_loop_frame
 from sc_modeling.monitor.baseline import build_monitor_baseline
 from sc_modeling.primitives.recipe_engine import execute_recipe, load_recipe
 from sc_modeling.release.bundle_exporter import export_production_bundle
+from sc_modeling.release.version_naming import validate_model_version_name
 
 
 def _resolve_release_feature_matrix(
@@ -64,6 +65,13 @@ def release_on_locked_oot(
     trace_path: Path | None = None,
 ) -> dict[str, Any]:
     """Unlock Locked OOT once, evaluate Challenger vs Champion, verify parity, and export bundle."""
+    # 解封 OOT 与校验 Trace 之前先强制核验新模型版本命名规范，杜绝非法版本名流出
+    naming_gate = validate_model_version_name(version=version, profile=profile)
+    if not naming_gate["passed"]:
+        raise ValueError(
+            f"VERSION_NAMING_VIOLATION: {'; '.join(naming_gate['violations'])} (示例: {naming_gate['example']})"
+        )
+
     # 解封 Locked OOT 前强制核验真实 CLI Trace 流程纪律
     if enforce_trace_gate:
         trace_gate = check_release_trace_gate(profile=profile, meta_path=meta_path, trace_path=trace_path)
@@ -172,6 +180,7 @@ def release_on_locked_oot(
         },
         "parity_passed": parity.passed,
         "parity_details": parity.to_dict(),
+        "version_naming_gate": naming_gate,
         "trace_gate": trace_gate,
         "release_dir": str(release_dir),
     }
@@ -238,6 +247,13 @@ def release_multidomain_on_locked_oot(
     trace_path: Path | None = None,
 ) -> dict[str, Any]:
     """Unlock Locked OOT once for multi-domain auto-fe models and export full production bundle."""
+    # 解封 OOT 与校验 Trace 之前先强制核验新模型版本命名规范，杜绝非法版本名流出
+    naming_gate = validate_model_version_name(version=version, profile=profile)
+    if not naming_gate["passed"]:
+        raise ValueError(
+            f"VERSION_NAMING_VIOLATION: {'; '.join(naming_gate['violations'])} (示例: {naming_gate['example']})"
+        )
+
     # 解封 Locked OOT 前强制核验真实 CLI Trace 流程纪律
     if enforce_trace_gate:
         trace_gate = check_release_trace_gate(profile=profile, meta_path=meta_path, trace_path=trace_path)
@@ -551,6 +567,7 @@ def release_multidomain_on_locked_oot(
         "oot_cutoff_roi": oot_cutoff_roi,
         "parity_passed": bool(parity.passed and bundle_info["online_transforms_parity"]["passed"]),
         "parity_details": parity.to_dict(),
+        "version_naming_gate": naming_gate,
         "trace_gate": trace_gate,
         "release_dir": str(release_dir),
         "monitor_baseline_path": baseline_res["baseline_path"],

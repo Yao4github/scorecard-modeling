@@ -22,6 +22,8 @@
 6. **只读保护与临时目录**：对 `../scorecard-ng/` 仅做只读引用（一致性门禁加载 `PurePythonTreePredictor` 与冠军 `model_meta.json`）；临时脚本、样本 Parquet 与诊断图一律放入 `./tmp/`，严禁使用内联 `python -c`。
 7. **产物目录租户前缀隔离**：所有运行时模型结果目录（`tmp/{artifacts,diagnostics,eda,release}/`）必须通过 `CardProfile.scoped_dir_name(...)` 统一注入租户 ID 前缀（单租户 `t9_*`、多租户 `t8_9_200_*` / `t85_89_90_91_92_*`），严禁裸目录跨租户混存。
 8. **测试与自检输出零污染**：`pytest` 通过 `tests/conftest.py` 设置 `SC_MODEL_OUTPUT_ROOT` 全程隔离至 `tmp_path`；独立 `sc-model score-harness` 输出隔离至 `tmp/harness_runs/`；严禁把合成测试数据写入正式 `tmp/` 或 `runs/`。
+9. **模型进展与 A/B 台账索引**：全量模型版本演进、Locked OOT 指标、Shadow/Canary 灰度与线上监控进展统一记录于 [model-progress-and-ab-testing.md](../scorecard-ng/docs/model-progress-and-ab-testing.md)；每次 `release-oot` 发版或 `monitor-daily` / `monitor-vintage` 巡检后须同步更新。
+10. **新版本模型命名强校验门禁**：`sc-model release-oot` 在解封 OOT 与校验 Trace 之前强制校验 `--version` 符合 `<country>_<tenant_tag>_<card>_<scene>_v<major>.<minor>.<patch>`（总长度 `<= 48`，国别、`tenant_tag` 严格升序及 `anchor_type` 与 Profile 完全匹配，如 `ng_t9_a_credit_v2.0.0`、`ng_t9_fraud_pre_v1.0.0`）；不合规一律阻断发版（[version_naming.py](./src/sc_modeling/release/version_naming.py)）。
 
 ---
 

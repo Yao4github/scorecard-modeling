@@ -122,7 +122,7 @@ def test_end_to_end_ng_a_dual_loop(tmp_path: Path) -> None:
                 "--meta-path",
                 str(cand_meta),
                 "--version",
-                "a_ng_modelv3_rc1",
+                "ng_t9_a_credit_v3.0.0",
                 "--publish-dir",
                 str(pub_dir),
                 "--skip-trace-gate",

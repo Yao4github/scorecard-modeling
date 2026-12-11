@@ -58,7 +58,7 @@ def test_phase3_ng_mono_and_order_b_oot_release_bundle(tmp_path: Path) -> None:
         dataset_dir=d_mono,
         profile=p_mono,
         meta_path=Path(r_mono["model_meta_path"]),
-        version="v1_0_ng_mono_test",
+        version="ng_t9_a_mono_v1.0.0",
         canary_ratio=20,
         publish_dir=pub_mono,
         enforce_trace_gate=False,
@@ -91,7 +91,7 @@ def test_phase3_ng_mono_and_order_b_oot_release_bundle(tmp_path: Path) -> None:
         dataset_dir=d_ngb,
         profile=p_ngb,
         meta_path=Path(r_ngb["model_meta_path"]),
-        version="v1_0_ng_order_b_test",
+        version="ng_t8_9_200_b_order_v1.0.0",
         canary_ratio=20,
         enforce_trace_gate=False,
     )
@@ -102,9 +102,9 @@ def test_phase3_ng_mono_and_order_b_oot_release_bundle(tmp_path: Path) -> None:
 
 
 def test_phase3_ug_a_credit_and_order_b_oot_release_bundle(tmp_path: Path) -> None:
-    for pid, gen_fn, seed in (
-        ("ug_a_credit", generate_ug_full_lifecycle_demo, 3003),
-        ("ug_order_b", generate_ug_order_b_demo, 3004),
+    for pid, gen_fn, seed, ver in (
+        ("ug_a_credit", generate_ug_full_lifecycle_demo, 3003, "ug_t85_89_90_91_92_a_credit_v1.0.0"),
+        ("ug_order_b", generate_ug_order_b_demo, 3004, "ug_t85_89_90_91_92_b_order_v1.0.0"),
     ):
         prof = load_profile(pid)
         ds_dir = gen_fn(tmp_path / f"{pid}_ds", n_rows=900, seed=seed)
@@ -115,7 +115,7 @@ def test_phase3_ug_a_credit_and_order_b_oot_release_bundle(tmp_path: Path) -> No
             dataset_dir=ds_dir,
             profile=prof,
             meta_path=Path(fe_res["model_meta_path"]),
-            version=f"v1_0_{pid}_test",
+            version=ver,
             canary_ratio=20,
             enforce_trace_gate=False,
         )

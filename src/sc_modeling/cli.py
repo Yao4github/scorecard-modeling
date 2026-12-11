@@ -46,6 +46,7 @@ from sc_modeling.monitor import (
     run_vintage_monitor,
 )
 from sc_modeling.pit.sql_lint import lint_all_domain_sqls, lint_pit_sql_file
+from sc_modeling.release.version_naming import validate_model_version_name
 from sc_modeling.slicing.cohort_slicer import (
     ALL_13_SLICE_DIMS,
     build_slice_frame,
@@ -557,7 +558,24 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
 
     if args.command == "release-oot":
         meta_resolved = Path(args.meta_path).resolve()
-        # 解封 Locked OOT 前强制核验真实 CLI Trace（pit-lint + critic-check + 开发期零 OOT）
+        # Step 1: 最先强制校验模型版本命名规范（不触发 OOT 访问、不写 release 目录）
+        naming_gate = validate_model_version_name(version=args.version, profile=profile)
+        if not naming_gate["passed"]:
+            _print_json(
+                {
+                    "passed": False,
+                    "stage": "version_naming",
+                    **naming_gate,
+                    "hint": f"Use standard format `<country>_<tenant_tag>_<card>_<scene>_v<major>.<minor>.<patch>`, e.g. `{naming_gate['example']}`.",
+                }
+            )
+            return 1, {
+                "passed": False,
+                "blocked_by": "version_naming",
+                "violations": naming_gate["violations"],
+                "oot_accessed": False,
+            }
+        # Step 2: 解封 Locked OOT 前强制核验真实 CLI Trace（pit-lint + critic-check + 开发期零 OOT）
         if not args.skip_trace_gate:
             gate = check_release_trace_gate(profile=profile, meta_path=meta_resolved)
             if not gate["passed"]:

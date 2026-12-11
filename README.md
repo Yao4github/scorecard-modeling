@@ -144,7 +144,7 @@ uv run sc-model verify-parity --profile ng_a_credit \
 # 4. 独立 Critic 子代理返回 APPROVE 后，解封 Locked OOT 并导出投产包
 uv run sc-model release-oot --profile ng_a_credit \
   --dataset-dir ./tmp/datasets/prod/ng_a_credit \
-  --version ng_a_credit_track_a_v1 \
+  --version ng_t9_a_credit_v2.0.0 \
   --canary-ratio 20
 ```
 
@@ -167,6 +167,8 @@ uv run sc-model release-oot --profile ng_a_credit \
 4. **租户前缀隔离与测试零污染**：
    * 所有运行时模型产物目录（`tmp/{artifacts,diagnostics,eda,release}/`）通过 `CardProfile.scoped_dir_name(...)` 自动挂载租户前缀（如 `t9_ng_a_credit`、`t8_9_200_ng_order_b`），防止多租户混用；
    * 单测通过 `SC_MODEL_OUTPUT_ROOT` 全程隔离至 pytest `tmp_path`，`score-harness` 隔离至 `tmp/harness_runs/`。
+5. **新版本模型命名强校验门禁**：
+   * `release-oot` 前置强校验 `--version` 必须满足 `<country>_<tenant_tag>_<card>_<scene>_v<major>.<minor>.<patch>`（总长 `<= 48`、三段 SemVer 且国别/租户/`anchor_type` 与 Profile 一致，如 `ng_t9_a_credit_v2.0.0`、`ng_t9_fraud_pre_v1.0.0`），存量已上线模型冻结不改名（详情见 [model-progress-and-ab-testing.md](../scorecard-ng/docs/model-progress-and-ab-testing.md)）。
 
 ---
 
@@ -222,4 +224,5 @@ scorecard-modeling/
 * 建模期独立 Critic 审图流：[scorecard-critic/SKILL.md](./.agents/skills/scorecard-critic/SKILL.md)
 * 线上监控 Critic 审图流：[scorecard-monitor-critic/SKILL.md](./.agents/skills/scorecard-monitor-critic/SKILL.md)
 * PDO 分数与 LightGBM 校准规范：[skills/scorecard_lgb_pdo.md](./skills/scorecard_lgb_pdo.md)
+* 各版本模型进展与 A/B 测试台账（SSOT）：[model-progress-and-ab-testing.md](../scorecard-ng/docs/model-progress-and-ab-testing.md)
 * How Google engineers build production AI agent loops: https://x.com/GoogleCloudTech/status/2129999268446400616

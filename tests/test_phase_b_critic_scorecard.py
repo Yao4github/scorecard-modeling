@@ -461,11 +461,11 @@ def test_release_oot_enforces_real_cli_trace_gate(
             "--meta-path",
             str(meta_a),
             "--version",
-            "v_blocked_empty",
+            "ng_t9_a_credit_v1.0.1",
         ]
     )
     assert rc1 == 1
-    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_empty")).exists()
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("ng_t9_a_credit_v1.0.1")).exists()
     events_1 = read_cli_traces(trace_file)
     assert len(events_1) == 1
     assert events_1[0]["oot_accessed"] is False
@@ -483,11 +483,11 @@ def test_release_oot_enforces_real_cli_trace_gate(
             "--meta-path",
             str(meta_a),
             "--version",
-            "v_blocked_no_critic",
+            "ng_t9_a_credit_v1.0.2",
         ]
     )
     assert rc2 == 1
-    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_no_critic")).exists()
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("ng_t9_a_credit_v1.0.2")).exists()
 
     # 3. 对另一个产物 meta_b 跑完 critic-check，再尝试 release meta_a -> 拦截
     assert (
@@ -518,11 +518,11 @@ def test_release_oot_enforces_real_cli_trace_gate(
             "--meta-path",
             str(meta_a),
             "--version",
-            "v_blocked_wrong_meta",
+            "ng_t9_a_credit_v1.0.3",
         ]
     )
     assert rc3 == 1
-    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_wrong_meta")).exists()
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("ng_t9_a_credit_v1.0.3")).exists()
 
     # 4. 审核 meta_a 后又重跑 model-loop 覆写 meta_a 但未重审 -> 拦截（no_post_critic_overwrite）
     assert (
@@ -572,11 +572,11 @@ def test_release_oot_enforces_real_cli_trace_gate(
             "--meta-path",
             str(meta_a),
             "--version",
-            "v_blocked_stale_critic",
+            "ng_t9_a_credit_v1.0.4",
         ]
     )
     assert rc4 == 1
-    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("v_blocked_stale_critic")).exists()
+    assert not (prof.tmp_root / "release" / prof.scoped_dir_name("ng_t9_a_credit_v1.0.4")).exists()
 
     # 5. 补跑 meta_a 最新 critic-check PASS 后执行 release-oot -> 放行并准确留痕
     assert (
@@ -607,12 +607,12 @@ def test_release_oot_enforces_real_cli_trace_gate(
             "--meta-path",
             str(meta_a),
             "--version",
-            "v_trace_pass",
+            "ng_t9_a_credit_v1.0.5",
         ]
     )
     assert rc5 == 0
     rel_rep = json.loads(
-        (prof.tmp_root / "release" / prof.scoped_dir_name("v_trace_pass") / "release_report.json").read_text(
+        (prof.tmp_root / "release" / prof.scoped_dir_name("ng_t9_a_credit_v1.0.5") / "release_report.json").read_text(
             encoding="utf-8"
         )
     )
@@ -641,7 +641,7 @@ def test_release_oot_enforces_real_cli_trace_gate(
             "--meta-path",
             str(meta_a),
             "--version",
-            "v_blocked_dev_oot",
+            "ng_t9_a_credit_v1.0.6",
         ]
     )
     assert rc6 == 1
@@ -650,7 +650,7 @@ def test_release_oot_enforces_real_cli_trace_gate(
             df=merged_df,
             profile=prof,
             meta_path=meta_a,
-            version="v_blocked_py_api",
+            version="ng_t9_a_credit_v1.0.7",
             enforce_trace_gate=True,
             trace_path=trace_file,
         )
@@ -666,7 +666,7 @@ def test_release_oot_enforces_real_cli_trace_gate(
             "--meta-path",
             str(meta_a),
             "--version",
-            "v_trace_override",
+            "ng_t9_a_credit_v1.0.8",
             "--skip-trace-gate",
         ]
     )
@@ -676,7 +676,7 @@ def test_release_oot_enforces_real_cli_trace_gate(
     assert last_ev["oot_accessed"] is True
     assert last_ev["summary"]["trace_gate_overridden"] is True
     override_rep = json.loads(
-        (prof.tmp_root / "release" / prof.scoped_dir_name("v_trace_override") / "release_report.json").read_text(
+        (prof.tmp_root / "release" / prof.scoped_dir_name("ng_t9_a_credit_v1.0.8") / "release_report.json").read_text(
             encoding="utf-8"
         )
     )
