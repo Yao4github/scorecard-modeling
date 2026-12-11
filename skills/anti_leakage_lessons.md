@@ -120,3 +120,13 @@
   - 对生产只读库做线上模型健康度/Vintage 评估时，**优先在 MySQL 8 服务端完成 PIT-safe 关联与聚合**：使用 `WITH` CTE + `ROW_NUMBER() OVER (PARTITION BY oa.id ORDER BY rs.create_time DESC, rs.id DESC) = 1` 取下单前最新打分，按 `(tenant_id, ym, ROUND(risk_probability, 2), FLOOR(total_score / 5) * 5)` 精细分桶聚合后仅回传 `< 1,000` 行给 Python 加权计算精确 AUC/KS，5 分箱单调性直接由 SQL `NTILE(5)` 回传 `5` 行；
   - `rcp_risk_score` 与 `order_apply` 联表时显式对齐类型：`oa.tenant_id = CAST(rs.tenant_id AS UNSIGNED)` 且优先走 `order_apply.idx_uid(user_id)`；
   - 抽查 `rcp_risk_score.feature_scores` 严禁写 `WHERE model = ... ORDER BY id DESC LIMIT N`，改为先 `SELECT MAX(id)`（`< 0.5s`）再按 `id >= max_id - 30000 LIMIT 100` 控制在 `<= 100` 条以内。
+
+## 16. 提单 B 卡（`order_approval`）还款覆写列、`sql_lint` 别名映射与 `qcut` 二值塌缩陷阱
+- **反模式表现**：
+  1. **将还款覆写列当作不可变申请参数**：在提单锚点 `T_order = order_apply.create_time` 直接读取 `order_apply.coupon_amount` 等参数，但 `XYCLoan` `OrderServiceImpl` 会在用户后续还款/核销时就地改写该列，造成未来信息泄漏；
+  2. **跨别名禁列与 SQL/Transform 列不一致**：`sql_lint.py` 会把所有别名（`oa` / `hist` / `prev`）还原为 `order_apply.<col>` 并按 `forbidden_feature_columns` 强拦截；若 SQL 因禁列裁剪了非核心历史辅助列（如 `order_apply.reduce_amount`），而 `features/*_transforms.py` 仍直接 `df["hist_reduce_amount"]`，在脱离自定义 `tmp/` 抽数脚本、直接用原生 PIT SQL 抽取时会触发 `KeyError`；
+  3. **`pd.qcut` 塌缩强预测二值/高度集中特征**：对满额借款标识 `apply_is_full_utilization`、间隔被拒次数 `between_settle_order_rejected_cnt` 等稀疏或二值特征直接调用 `pd.qcut(q=5, duplicates="drop")` 会塌缩成 `1` 箱，算出伪 `IV = 0.0` 并将其漏选（实测 `apply_is_full_utilization` 真实 `iv_dev = 0.1133`，OOT SHAP 居首达 `17.24%`）。
+- **硬规矩**：
+  - 凡 `order_approval` 提单特征建模前必须核查 `XYCLoan` 还款更新代码，将 `order_apply.coupon_amount` 列入 `forbidden_feature_columns`；
+  - `features/*_transforms.py` 对非 Spine 必填的辅助列与衍生标志位一律加 `col in df.columns` 判空/派生回退，确保既能兼容高速 `tmp/` 抽数缓存，也能无报错直跑 `data/pit_sql/<card>/` 原生 SQL；
+  - 特征筛选脚本对 `nunique <= 10` 的低基数数值特征一律跳过 `pd.qcut`，直接按离散原生取值计算分箱 IV。
