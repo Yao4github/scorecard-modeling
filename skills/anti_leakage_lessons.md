@@ -59,7 +59,8 @@
   2. 在过滤条件中对索引列包函数（如 `DATE_ADD(order_apply.first_must_refund_time, INTERVAL 15 DAY) < CURRENT_DATE()`）或在 `rcp_product_credit` 批查中写 `WHERE tenant_id = 9 AND user_id IN (...)` 导致放弃 `user_id` 高选择性索引、查询超时。
 - **硬规矩**：
   - 跨表 `BVN` 关联显式指定被驱动表同序校验：`crc.bvn_number = cu.bvn_no COLLATE utf8mb4_0900_ai_ci`，既消 Error 1267 又保留 `idx_bvn_number` 索引可下推（Sargable）；
-  - 到期成熟过滤改写为常量侧算术 `order_apply.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)`；批查 `rcp_product_credit` 优先直接 `WHERE user_id IN (...)`（命中主索引后再于内存或外层按 `tenant_id` 过滤）。
+  - 到期成熟过滤改写为常量侧算术 `order_apply.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)`；批查 `rcp_product_credit` 优先直接 `WHERE user_id IN (...)`（命中主索引后再于内存或外层按 `tenant_id` 过滤）；
+  - 探查生产从库表结构与索引时，**严禁**跨十余张业务大表全局扫描 `INFORMATION_SCHEMA.STATISTICS`（易触发 60s 超时）；一律改为逐表执行轻量 `SHOW COLUMNS` / `SHOW INDEX`。
 
 ## 10. 跨仓只读动态加载在线推理模块的依赖隔离与缓存残留陷阱
 - **反模式表现**：`sc_modeling.gates.parity_gate.load_online_predictor_module()` 通过 `exec_module` 加载 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 时，在线仓新增顶层 ORM 依赖（如 `from sqlmodel import text`）会导致离线建模环境抛出 `ModuleNotFoundError`；若未在异常路径清理 `sys.modules[module_name]`，还会残留半初始化模块，导致同进程后续所有用例误报 `AttributeError: ... has no attribute 'PurePythonTreePredictor'`。
@@ -76,3 +77,23 @@
   - 监控读取 `rcp_risk_score_shadow_log.primary_prob` 与 `rcp_risk_score_shadow_log.shadow_prob` 一律直按 $P_{\text{bad}}$ 对比，严禁二次翻转；
   - 解析 `shadow_feature_scores` 必须通过 `monitor_baseline.json` 的 `feature_name_map` 双向兼容中/英文键名；
   - 每日巡检必须以 `rcp_risk_score` 主路去重 BVN 为分母核算 Shadow 写入覆盖率（`< 95%` 触发 `RED / LOW_SHADOW_COVERAGE` 并阻断重训与放量）。
+
+## 12. 复借 B 卡辛普森悖论、采集开关伪信号与缺失/极值口径守恒
+- **反模式表现**：
+  1. **梯队混叠触发辛普森悖论**：复借队列中结清笔数越多风险天然越低（如租户 9 `order_apply.is_usernew = 2`：`1` 笔 FPD15 `39.91%` vs `7+` 笔 `17.18%`），导致 `credit_demotion_cnt`、`hist_dpd3_plus_cnt` 等累计逾期/降额计数在全局呈负相关，但在结清梯队内部（`1`/`2~3`/`4~6`/`7+`）仍或反转为正相关；
+  2. **时序采集开关伪装单调特征**：`loc_cnt_90d` 等随系统上线阶段变化的采集特征在 `NaN` 缺失期违约率（`~24.0%`）显著低于非空期（`37.8%`），非空桶呈 U 型，却靠 `default_left=true` 骗过 `mono=+1`；
+  3. **极值未截断与低覆盖分类凑数**：`user_info.monthly_income`（高至 `500,000,000 NGN`）或超长复借间隔（`> 90 天`）引发尾箱畸变；低覆盖类别 WoE（`12%` 覆盖）或 `0.00%` TreeSHAP 贡献的 WoE 特征平白引入线上字典维护成本；
+  4. **线上无流水错填 `0` 破坏离线缺失分支**：离线提取时 `order_repay` 无最近结清单匹配行时 `prev_repay_partial_77_cnt` 为 `NaN`，线上 `COUNT(*)` / `sum` 若未区分空结果直接填 `0`，会把样本误推入有流水的 `0` 值分箱。
+- **硬规矩**：
+  - 复借 B 卡筛选特征必须在 4 结清梯队（`1`/`2~3`/`4~6`/`7+`）内逐一做 Spearman 方向体检，因果违背者直接剔除，梯队内显正相关的逾期占比/趋势锁 `mono=+1`；
+  - 严禁保留 `loc_*` 采集期敏感列及纯存在性指示开关（`nd_has_record`、`repay_has_records`、`crc_has_pit_report`、`crc_report_status`）；高偏态收入（`<=0` 置 `NaN`、设合理上限如 `5,000,000`）与复借间隔（上限截断 `2160.0` 小时）必须在离线变换与线上 ETL 双端同步截断；
+  - 类别特征门槛 `coverage >= 60%`，若 `lgbm_depth3` 实际 TreeSHAP 占比近 `0%` 应果断精简为纯数值配方以消除线上 WoE 字典依赖；
+  - 线上特征抽取器（如 `scorecard-ng` `extract_ng_b_t9_adjust_v1_features`）遇到子表无匹配流水行（`len(rows) == 0`）时必须保持 `np.nan`，严禁默认补 `0`。
+
+## 13. B 卡 OOT 冷启动对照窗 PSI 虚高与监控 `is_new` 口径错配
+- **反模式表现**：
+  1. **冷启动早期窗对比稳态 OOT 导致 PSI 假报警**：`oot_release` 探针取 `Dev` 最早前 500 笔冷启动样本（`2024-04 ~ 2026-01`，首笔结清客群占比 `71.0%`、均风险 `0.3913`）对比末期稳态 OOT（`2026-10 ~ 2026-11`，首笔仅占 `28.98%`、均风险 `0.3311`），算出 `oot_prob_psi = 0.50834` 误触发漂移警报，而稳态相邻窗真实 PSI 仅 `0.01367`（`Meta-Val vs OOT`）与 `0.02090`（`Dev 尾 3000 vs OOT`）；
+  2. **无冠军 B 卡线上 `is_new` 编码差异与分母缺失**：`ng_t9_b_adjust.yaml` 配置 `is_new: 0`（对外 B 卡语义），但业务表 `order_apply.is_usernew = 2` 且 `XYCLoan` 旁路传参 `is_new = 2`，使 `rcp_risk_score_shadow_log.is_new` 落库为 `2`，且该客群无现役 `rcp_risk_score` 冠军记录。
+- **硬规矩**：
+  - 评审 B 卡 `release-oot` 的 `oot_prob_psi` 时，若与特征 PSI / `ECE` 相悖，必须补充核算 `Meta-Val vs OOT` 与 `Dev 尾窗 vs OOT` 分数 PSI 进行交叉印证；
+  - 接入/启用无冠军 B 卡的 `monitor-daily` / `monitor-vintage` 前，必须核对监控查询对 `rcp_risk_score_shadow_log.is_new` 与 `order_apply.is_usernew` 是否兼容 `in (0, 2)`，以及无冠军场景下覆盖率分母的统计口径。
