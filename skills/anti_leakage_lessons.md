@@ -60,3 +60,19 @@
 - **硬规矩**：
   - 跨表 `BVN` 关联显式指定被驱动表同序校验：`crc.bvn_number = cu.bvn_no COLLATE utf8mb4_0900_ai_ci`，既消 Error 1267 又保留 `idx_bvn_number` 索引可下推（Sargable）；
   - 到期成熟过滤改写为常量侧算术 `order_apply.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)`；批查 `rcp_product_credit` 优先直接 `WHERE user_id IN (...)`（命中主索引后再于内存或外层按 `tenant_id` 过滤）。
+
+## 10. 跨仓只读动态加载在线推理模块的依赖隔离与缓存残留陷阱
+- **反模式表现**：`sc_modeling.gates.parity_gate.load_online_predictor_module()` 通过 `exec_module` 加载 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 时，在线仓新增顶层 ORM 依赖（如 `from sqlmodel import text`）会导致离线建模环境抛出 `ModuleNotFoundError`；若未在异常路径清理 `sys.modules[module_name]`，还会残留半初始化模块，导致同进程后续所有用例误报 `AttributeError: ... has no attribute 'PurePythonTreePredictor'`。
+- **硬规矩**：
+  - 严禁为兼容在线顶层导入向 `scorecard-modeling/pyproject.toml` 膨胀引入在线 Web/ORM 依赖；加载期缺失纯在线顶层模块时，须在 `exec_module` 期间临时注入最小 stub 并于 `finally` 还原；
+  - `exec_module` 异常路径必须立即执行 `sys.modules.pop(module_name, None)`，且缓存命中必须校验目标符号（`PurePythonTreePredictor`）存在。
+
+## 11. 线上 Shadow 日志监控的极性二次翻转、中文键名与静默丢单陷阱
+- **反模式表现**：
+  1. 因历史冠军 `a_ng_modelv2` 的 `model_meta.json` 为 `good_is_1`，监控层误对 `rcp_risk_score_shadow_log.primary_prob` 再次执行 `1 - p` 翻转（线上写入前已完成 `risk_prob = 1.0 - good_prob`，`primary_prob` 与 `shadow_prob` 均为违约概率 $P_{\text{bad}}$，二次翻转会导致冠军 KS/AUC/Swap-Set 彻底反转）；
+  2. 直接按英文特征名读取 `rcp_risk_score_shadow_log.shadow_feature_scores` JSON（线上实际落库键名为 `model_meta.json["feature_meta"][feat]["name_cn"]` 中文名，直查英文名会静默全 `NaN`）；
+  3. 仅查 `rcp_risk_score_shadow_log` 单表判断线上健康度（因 `_run_and_log_ng_a_shadow` 为零污染主路会静默吞异常并 rollback，单表无法暴露旁路大面积丢单）。
+- **硬规矩**：
+  - 监控读取 `rcp_risk_score_shadow_log.primary_prob` 与 `rcp_risk_score_shadow_log.shadow_prob` 一律直按 $P_{\text{bad}}$ 对比，严禁二次翻转；
+  - 解析 `shadow_feature_scores` 必须通过 `monitor_baseline.json` 的 `feature_name_map` 双向兼容中/英文键名；
+  - 每日巡检必须以 `rcp_risk_score` 主路去重 BVN 为分母核算 Shadow 写入覆盖率（`< 95%` 触发 `RED / LOW_SHADOW_COVERAGE` 并阻断重训与放量）。

@@ -46,3 +46,10 @@ description: >-
   - **`MODEL_DECAY`**（全渠道一致区分度衰减或持续 `Score PSI >= 0.25`）：**`allow_retrain = true`**，附上 `retrain_brief.json` 路径，**经人工审批确认后**方可执行 `extract --env prod` → `auto-fe` → `model-loop`。
 
 > **绝对红线**：任何监控结论与 Critic 判决均**严禁自动修改** `scorecard-ng` 环境变量、`TRAFFIC_EXPERIMENT_CONFIG` 或 Nacos 阈值配置；只允许输出配置补丁与重训提案待人工拍板。
+
+---
+
+## 4. 定时自动化（`/automation`）无人值守运行契约
+- **双节奏拆分**：每日运行 `monitor-daily --env prod --window-days 7`（无标签快检，遇 `YELLOW/RED` 联动 `monitor-diagnose`）；每周运行 `monitor-vintage --env prod --since <Shadow上线日> --horizons 1,7,15`（成熟放款评估与 Canary 晋级裁判）。
+- **最小精确权限授权**：无人值守运行 `sc-model` 时，必须同时授予工作区读写权限、`.venv/bin/sc-model` 与 `uv run sc-model` 精确子命令前缀，以及跨仓只读权限 `read_file(<work-loan>/scorecard-ng)`（用于只读加载 `PurePythonTreePredictor` 与模型元数据），严禁使用通配符授权。
+- **未部署/空表保护**：若 `./tmp/.env.prod` 缺失、从库不可达或 `rcp_risk_score_shadow_log` 尚未建表/无数据，直接如实汇报缺失原因并停止，严禁回退 `--env test` 或伪造监控数据。
