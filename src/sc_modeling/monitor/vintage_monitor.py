@@ -308,16 +308,22 @@ def evaluate_vintage_monitor_frame(
             decision_reasons.extend(reasons_15 + reasons_7)
 
     if ready_to_promote:
+        rollout_prefix = str(mon_cfg.get("rollout_env_prefix", "NG_A_CARD")).strip() or "NG_A_CARD"
+        rollout_salt = str(mon_cfg.get("rollout_salt", "ng_a_credit_salt_2026")).strip() or "ng_a_credit_salt_2026"
         canary_action_patch = {
             "approval_required": True,
             "note": "仅建议配置，需人工确认后在 scorecard-ng 运行环境生效，严禁自动切流",
             "env_patch": {
-                "NG_A_CARD_ROLLOUT_MODE": "canary",
-                "NG_A_CARD_CANARY_PCT": canary_pct,
-                "NG_A_CARD_SALT": "ng_a_credit_salt_2026",
+                f"{rollout_prefix}_ROLLOUT_MODE": "canary",
+                f"{rollout_prefix}_CANARY_PCT": canary_pct,
+                f"{rollout_prefix}_SALT": rollout_salt,
             },
         }
 
+    champion_version = str(
+        mon_cfg.get("online_primary_model")
+        or profile.raw.get("champion", {}).get("version", "")
+    )
     exit_code = STATUS_TO_EXIT_CODE[overall_status]
     report: dict[str, Any] = {
         "passed": overall_status == "GREEN",
@@ -326,7 +332,7 @@ def evaluate_vintage_monitor_frame(
         "run_id": resolved_run_id,
         "card_id": profile.card_id,
         "version": version,
-        "champion_version": str(profile.raw.get("champion", {}).get("version", "")),
+        "champion_version": champion_version,
         "as_of_date": ref_date.isoformat(),
         "total_joined_loans": int(len(joined_df)),
         "oot_reference_metrics": baseline.get("oot_reference_metrics", {}),

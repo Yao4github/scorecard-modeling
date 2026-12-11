@@ -186,3 +186,12 @@ stop_conditions:
   patience: 5
   same_error_limit: 3
   max_candidates_per_round: 3
+
+monitor:
+  monitor_tenant_ids: [85, 89, 90, 91]
+  online_primary_model: b_ug_modelv1
+  entity_key: user_id
+  shadow_is_new_values: [0, 2]
+  order_is_usernew: 2
+  rollout_env_prefix: UG_B_CARD
+  rollout_salt: ug_b_adjust_salt_2026

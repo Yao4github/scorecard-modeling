@@ -67,6 +67,46 @@ def _parse_feature_score_json(raw_val: Any) -> dict[str, float]:
     return {}
 
 
+def _norm_id_str(val: Any) -> str:
+    """规范化用户或租户 ID 为干净字符串（去除浮点尾缀 `.0` 与空白）。"""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return ""
+    if isinstance(val, (int, np.integer)):
+        return str(int(val))
+    s = str(val).strip()
+    if not s or s.lower() in ("none", "null", "nan"):
+        return ""
+    if s.endswith(".0") and s[:-2].isdigit():
+        return s[:-2]
+    return s
+
+
+def _extract_entity_keys(df: pd.DataFrame, entity_key: str) -> set[str]:
+    """按 `entity_key`（`user_id` 复合 `(tenant_id, user_id)` 或 `bvn_no`）提取去重实体集合。"""
+    if df.empty:
+        return set()
+    if entity_key == "user_id":
+        if "user_id" not in df.columns:
+            return set()
+        has_tid = "tenant_id" in df.columns
+        keys: set[str] = set()
+        for idx, uid_raw in df["user_id"].items():
+            uid_s = _norm_id_str(uid_raw)
+            if not uid_s:
+                continue
+            if has_tid:
+                tid_s = _norm_id_str(df.at[idx, "tenant_id"])
+                keys.add(f"{tid_s}:{uid_s}" if tid_s else uid_s)
+            else:
+                keys.add(uid_s)
+        return keys
+    if "bvn_no" not in df.columns:
+        return set()
+    vals = set(df["bvn_no"].dropna().astype(str).str.strip())
+    vals.discard("")
+    return vals
+
+
 def evaluate_daily_monitor_frames(
     profile: CardProfile,
     version: str,
@@ -107,22 +147,20 @@ def evaluate_daily_monitor_frames(
     alerts: list[dict[str, Any]] = []
     overall_status = "GREEN"
 
-    # Step 1: 计算 Shadow 写入覆盖率（shadow 去重 BVN 数 / primary 去重 BVN 数）
-    primary_bvns = (
-        set(primary_score_df["bvn_no"].dropna().astype(str).str.strip())
-        if not primary_score_df.empty and "bvn_no" in primary_score_df.columns
-        else set()
-    )
-    primary_bvns.discard("")
-    shadow_bvns = (
-        set(shadow_df["bvn_no"].dropna().astype(str).str.strip())
-        if not shadow_df.empty and "bvn_no" in shadow_df.columns
-        else set()
-    )
-    shadow_bvns.discard("")
+    # Step 1: 计算 Shadow 写入覆盖率（按 entity_key 去重：NG A 卡用 bvn_no，UG/B 卡用 tenant_id:user_id）
+    explicit_entity_key = mon_cfg.get("entity_key")
+    if explicit_entity_key in ("user_id", "bvn_no"):
+        entity_key = str(explicit_entity_key)
+    elif profile.country.upper() == "UG" or int(profile.is_new) in (0, 2):
+        entity_key = "user_id"
+    else:
+        entity_key = "bvn_no"
 
-    primary_unique = len(primary_bvns)
-    shadow_unique = len(shadow_bvns)
+    primary_entities = _extract_entity_keys(primary_score_df, entity_key)
+    shadow_entities = _extract_entity_keys(shadow_df, entity_key)
+
+    primary_unique = len(primary_entities)
+    shadow_unique = len(shadow_entities)
     shadow_rows_n = int(len(shadow_df))
 
     if primary_unique == 0:
@@ -130,7 +168,7 @@ def evaluate_daily_monitor_frames(
         cov_status = "YELLOW"
         alerts.append({"code": "NO_TRAFFIC", "severity": "YELLOW", "detail": "主路 rcp_risk_score 在统计窗口内无流量"})
     else:
-        matched = len(shadow_bvns & primary_bvns) if primary_bvns else shadow_unique
+        matched = len(shadow_entities & primary_entities) if primary_entities else shadow_unique
         coverage_ratio = round(float(matched / primary_unique), 6)
         if coverage_ratio < min_cov_yellow:
             cov_status = "RED"
@@ -407,6 +445,10 @@ def evaluate_daily_monitor_frames(
                             float((sub_probs >= thr_sha).mean()), 4
                         )
 
+    champion_version = str(
+        mon_cfg.get("online_primary_model")
+        or profile.raw.get("champion", {}).get("version", "")
+    )
     exit_code = STATUS_TO_EXIT_CODE[overall_status]
     report: dict[str, Any] = {
         "passed": overall_status == "GREEN",
@@ -415,11 +457,14 @@ def evaluate_daily_monitor_frames(
         "run_id": resolved_run_id,
         "card_id": profile.card_id,
         "version": version,
-        "champion_version": str(profile.raw.get("champion", {}).get("version", "")),
+        "champion_version": champion_version,
         "generated_at": datetime.now(UTC).isoformat(),
         "traffic": {
+            "entity_key": entity_key,
             "primary_unique_bvns": primary_unique,
             "shadow_unique_bvns": shadow_unique,
+            "primary_unique_entities": primary_unique,
+            "shadow_unique_entities": shadow_unique,
             "shadow_rows": shadow_rows_n,
             "shadow_coverage_ratio": coverage_ratio,
         },

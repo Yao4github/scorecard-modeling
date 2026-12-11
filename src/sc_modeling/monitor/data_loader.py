@@ -252,6 +252,62 @@ def _execute_ro(cur: Any, sql: str, params: dict[str, Any], tag: str) -> list[di
     return list(cur.fetchall())
 
 
+def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
+    """解析监控范围口径（兼容多租户 IN、is_new IN (0,2)、entity_key=user_id/bvn_no 与国家隔离）。"""
+    mon_cfg = profile.monitor_config
+    raw_tids = mon_cfg.get("monitor_tenant_ids") or list(profile.tenant_ids) or [9]
+    tenant_ids = [int(t) for t in raw_tids]
+
+    raw_is_new = mon_cfg.get("shadow_is_new_values")
+    if raw_is_new:
+        shadow_is_new_values = [int(v) for v in raw_is_new]
+    elif int(profile.is_new) in (0, 2):
+        shadow_is_new_values = [0, 2]
+    else:
+        shadow_is_new_values = [int(profile.is_new)]
+
+    if mon_cfg.get("order_is_usernew") is not None:
+        order_is_usernew = int(mon_cfg["order_is_usernew"])
+    elif int(profile.is_new) in (0, 2):
+        order_is_usernew = 2
+    else:
+        order_is_usernew = 1
+
+    primary_model = str(
+        mon_cfg.get("online_primary_model")
+        or profile.raw.get("champion", {}).get("version", "a_ng_modelv2")
+    ).strip()
+
+    explicit_key = mon_cfg.get("entity_key")
+    if explicit_key in ("user_id", "bvn_no"):
+        entity_key = str(explicit_key)
+    elif profile.country.upper() == "UG" or int(profile.is_new) in (0, 2):
+        entity_key = "user_id"
+    else:
+        entity_key = "bvn_no"
+
+    # 仅 NG 首贷 A 卡开启基于 BVN 的 CRC 底层表 Online Parity 重放；UG 与 B 卡严禁回查 CRC/bvn_no
+    enable_ng_crc_replay = profile.country.upper() == "NG" and int(profile.is_new) == 1
+    return {
+        "tenant_ids": tenant_ids,
+        "shadow_is_new_values": shadow_is_new_values,
+        "order_is_usernew": order_is_usernew,
+        "primary_model": primary_model,
+        "entity_key": entity_key,
+        "enable_ng_crc_replay": enable_ng_crc_replay,
+    }
+
+
+def _build_in_clause(prefix: str, values: list[int], params: dict[str, Any]) -> str:
+    """生成参数化 `IN (%(p_0)s, ...)` 占位串并将值写入 params，杜绝 SQL 拼接风险。"""
+    placeholders: list[str] = []
+    for idx, val in enumerate(values):
+        key = f"{prefix}_{idx}"
+        params[key] = int(val)
+        placeholders.append(f"%({key})s")
+    return ", ".join(placeholders)
+
+
 def fetch_shadow_daily_bundle(
     profile: CardProfile,
     version: str,
@@ -266,17 +322,19 @@ def fetch_shadow_daily_bundle(
 
     返回字典键：
     - `shadow_df`: `rcp_risk_score_shadow_log` 影子日志切片；
-    - `primary_df`: `rcp_risk_score` 主模型打分日志切片（用于核对 Shadow 覆盖率）；
+    - `primary_df`: `rcp_risk_score` 主模型打分日志切片（无现役主模型时为空帧）；
     - `credit_df`: `rcp_product_credit` 授信结果（用于核对主模型放过但影子高危比例）；
-    - `replay_features_df`: 抽样回查 CRC 表重算出的 10 维特征 + `shadow_prob` 对照帧。
+    - `replay_features_df`: 仅 NG 首贷 A 卡开启 CRC 抽样重放对照帧（UG/B 卡为空帧）。
     """
     mon_cfg = profile.monitor_config
     shadow_table = str(mon_cfg.get("shadow_log_table", "rcp_risk_score_shadow_log"))
     primary_table = str(mon_cfg.get("primary_score_table", "rcp_risk_score"))
     credit_table = str(mon_cfg.get("credit_result_table", "rcp_product_credit"))
-    champion_version = str(profile.raw.get("champion", {}).get("version", "a_ng_modelv2"))
-    tenant_id = int(profile.tenant_ids[0]) if profile.tenant_ids else 9
-    is_new = int(profile.is_new)
+    scope = _resolve_monitor_scope(profile)
+    tenant_ids: list[int] = scope["tenant_ids"]
+    shadow_is_new_values: list[int] = scope["shadow_is_new_values"]
+    primary_model: str = scope["primary_model"]
+    enable_ng_crc_replay: bool = bool(scope["enable_ng_crc_replay"])
 
     # 严格按数据库原生时间字符串构造过滤窗口，不擅自加减 UTC+8 偏移
     resolved_since = since or (
@@ -285,34 +343,36 @@ def fetch_shadow_daily_bundle(
 
     until_clause = " AND create_time < %(until)s" if until else ""
     base_params: dict[str, Any] = {
-        "tenant_id": tenant_id,
-        "is_new": is_new,
         "shadow_model": version,
-        "primary_model": champion_version,
+        "primary_model": primary_model,
         "since": resolved_since,
     }
     if until:
         base_params["until"] = until
 
+    tid_in = _build_in_clause("tid", tenant_ids, base_params)
+    is_new_in = _build_in_clause("isnew", shadow_is_new_values, base_params)
+
     shadow_sql = (
         f"SELECT id, tenant_id, user_id, bvn_no, is_new, primary_model, primary_score, primary_prob, "
         f"shadow_model, shadow_score, shadow_prob, shadow_feature_scores, latency_ms, create_time "
         f"FROM {shadow_table} "
-        f"WHERE tenant_id = %(tenant_id)s AND is_new = %(is_new)s "
+        f"WHERE tenant_id IN ({tid_in}) AND is_new IN ({is_new_in}) "
         f"AND shadow_model = %(shadow_model)s AND create_time >= %(since)s{until_clause} "
         f"ORDER BY create_time ASC, id ASC"
     )
+    has_primary_model = bool(primary_model and primary_model.lower() != "none")
     primary_sql = (
         f"SELECT id, tenant_id, user_id, bvn_no, is_new, model, total_score, risk_probability, create_time "
         f"FROM {primary_table} "
-        f"WHERE tenant_id = %(tenant_id)s AND is_new = %(is_new)s "
+        f"WHERE tenant_id IN ({tid_in}) AND is_new IN ({is_new_in}) "
         f"AND model = %(primary_model)s AND create_time >= %(since)s{until_clause}"
     )
     # rcp_product_credit 线上授信额度列名为 credit_limit，映射为 credit_amount 供下游兼容校验
     credit_sql = (
         f"SELECT id, tenant_id, user_id, credit_limit AS credit_amount, status, score_model, risk_score, create_time "
         f"FROM {credit_table} "
-        f"WHERE tenant_id = %(tenant_id)s AND create_time >= %(since)s{until_clause}"
+        f"WHERE tenant_id IN ({tid_in}) AND create_time >= %(since)s{until_clause}"
     )
 
     own_conn = conn is None
@@ -320,21 +380,22 @@ def fetch_shadow_daily_bundle(
     try:
         with db_conn.cursor() as cur:
             shadow_rows = _execute_ro(cur, shadow_sql, base_params, "shadow_log")
-            primary_rows = _execute_ro(cur, primary_sql, base_params, "primary_score")
+            primary_rows = _execute_ro(cur, primary_sql, base_params, "primary_score") if has_primary_model else []
             credit_rows = _execute_ro(cur, credit_sql, base_params, "product_credit")
 
             shadow_df = pd.DataFrame(shadow_rows)
             primary_df = pd.DataFrame(primary_rows)
             credit_df = pd.DataFrame(credit_rows)
 
-            # Step 4: 从最近一截影子记录抽样 `parity_samples` 条 BVN 回查底层 CRC 表做 Parity 重算
+            # Step 4: 仅 NG 首贷 A 卡抽样 BVN 回查 rcp_crc_* 执行 Parity 重算；UG/B 卡严禁查 CRC
             replay_records: list[dict[str, Any]] = []
-            if parity_samples > 0 and not shadow_df.empty and "bvn_no" in shadow_df.columns:
+            if enable_ng_crc_replay and parity_samples > 0 and not shadow_df.empty and "bvn_no" in shadow_df.columns:
                 sample_slice = (
                     shadow_df.dropna(subset=["bvn_no"])
                     .tail(parity_samples)
                     .to_dict(orient="records")
                 )
+                replay_tid = int(tenant_ids[0])
                 for srow in sample_slice:
                     bvn_val = str(srow.get("bvn_no") or "").strip()
                     if not bvn_val:
@@ -374,7 +435,7 @@ def fetch_shadow_daily_bundle(
                     ui_rows = _execute_ro(
                         cur,
                         "SELECT gender FROM user_info WHERE tenant_id = %(tid)s AND bvn_no = %(bvn)s ORDER BY id DESC LIMIT 1",
-                        {"tid": tenant_id, "bvn": bvn_val},
+                        {"tid": replay_tid, "bvn": bvn_val},
                         "user_info_gender",
                     )
                     feats = compute_ng_a_track_a_v1_features_from_tables(
@@ -417,21 +478,24 @@ def fetch_shadow_vintage_bundle(
 
     强制约束：
     - 仅取 `rcp_risk_score_shadow_log.create_time <= order_apply.create_time` 的最新一条影子打分；
-    - `order_apply` 严格过滤 `tenant_id = 9`、`is_usernew = 1` 与 `loan_time IS NOT NULL`；
-    - 返回前脱敏移除完整 `bvn_no`（仅保留 `bvn_masked`）。
+    - 支持多租户 `oa.tenant_id IN (...)`、`oa.is_usernew` 过滤与按 `entity_key`（`user_id` 或 `bvn_no`）关联；
+    - 若使用 `bvn_no` 关联，返回前脱敏移除完整 `bvn_no`（仅保留 `bvn_masked`）；UG 场景严禁引用 `oa.bvn_no`。
     """
     mon_cfg = profile.monitor_config
     shadow_table = str(mon_cfg.get("shadow_log_table", "rcp_risk_score_shadow_log"))
     order_table = str(mon_cfg.get("order_table", "order_apply"))
     attr_table = str(mon_cfg.get("attribution_table", "user_install_attribution"))
-    tenant_id = int(profile.tenant_ids[0]) if profile.tenant_ids else 9
-    is_new = int(profile.is_new)
+    scope = _resolve_monitor_scope(profile)
+    tenant_ids: list[int] = scope["tenant_ids"]
+    order_is_usernew: int = int(scope["order_is_usernew"])
+    entity_key: str = str(scope["entity_key"])
 
     params: dict[str, Any] = {
-        "tenant_id": tenant_id,
-        "is_new": is_new,
+        "order_is_usernew": order_is_usernew,
         "shadow_model": version,
     }
+    tid_in = _build_in_clause("tid", tenant_ids, params)
+
     since_clause = ""
     if since:
         since_clause += " AND oa.create_time >= %(since)s"
@@ -440,12 +504,19 @@ def fetch_shadow_vintage_bundle(
         since_clause += " AND oa.create_time < %(until)s"
         params["until"] = until
 
+    if entity_key == "user_id":
+        bvn_select = ""
+        shadow_join_cond = "s2.user_id = oa.user_id"
+    else:
+        bvn_select = "            oa.bvn_no AS bvn_no,\n"
+        shadow_join_cond = "s2.bvn_no = oa.bvn_no"
+
     sql = f"""
         SELECT
             oa.id AS order_id,
+            oa.tenant_id AS tenant_id,
             oa.user_id AS user_id,
-            oa.bvn_no AS bvn_no,
-            oa.create_time AS order_create_time,
+{bvn_select}            oa.create_time AS order_create_time,
             oa.loan_time AS loan_time,
             oa.first_must_refund_time AS first_must_refund_time,
             oa.overdue_days AS overdue_days,
@@ -463,7 +534,7 @@ def fetch_shadow_vintage_bundle(
                 SELECT s2.id
                 FROM {shadow_table} AS s2
                 WHERE s2.tenant_id = oa.tenant_id
-                  AND s2.bvn_no = oa.bvn_no
+                  AND {shadow_join_cond}
                   AND s2.shadow_model = %(shadow_model)s
                   AND s2.create_time <= oa.create_time
                 ORDER BY s2.create_time DESC, s2.id DESC
@@ -479,8 +550,8 @@ def fetch_shadow_vintage_bundle(
                 ORDER BY u2.create_time DESC, u2.id DESC
                 LIMIT 1
             )
-        WHERE oa.tenant_id = %(tenant_id)s
-          AND oa.is_usernew = %(is_new)s
+        WHERE oa.tenant_id IN ({tid_in})
+          AND oa.is_usernew = %(order_is_usernew)s
           AND oa.loan_time IS NOT NULL{since_clause}
         ORDER BY oa.create_time ASC, oa.id ASC
     """
