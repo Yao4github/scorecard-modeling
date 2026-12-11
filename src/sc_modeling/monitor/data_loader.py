@@ -286,8 +286,17 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
     else:
         entity_key = "bvn_no"
 
-    # 仅 NG 首贷 A 卡开启基于 BVN 的 CRC 底层表 Online Parity 重放；UG 与 B 卡严禁回查 CRC/bvn_no
-    enable_ng_crc_replay = profile.country.upper() == "NG" and int(profile.is_new) == 1
+    # 仅 NG 首贷 A 卡开启基于 BVN 的 CRC 底层表 Online Parity 重放；
+    # 前置反欺诈 (ng_pre_fraud)、UG 与 B 卡严禁回查 CRC / bvn_no，并支持 monitor.enable_ng_crc_replay 显式覆盖
+    if mon_cfg.get("enable_ng_crc_replay") is not None:
+        enable_ng_crc_replay = bool(mon_cfg.get("enable_ng_crc_replay"))
+    else:
+        routing_scene = str(profile.raw.get("routing_scene", "")).strip().lower()
+        enable_ng_crc_replay = (
+            profile.country.upper() == "NG"
+            and int(profile.is_new) == 1
+            and routing_scene != "ng_pre_fraud"
+        )
     return {
         "tenant_ids": tenant_ids,
         "shadow_is_new_values": shadow_is_new_values,

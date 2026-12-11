@@ -196,3 +196,19 @@ stop_conditions:
   patience: 5
   same_error_limit: 3
   max_candidates_per_round: 3
+
+# 线上 Shadow / Canary 监控口径配置（禁用 CRC 重放与 user_phone_device）
+monitor:
+  monitor_tenant_ids: [9]
+  online_primary_model: none
+  entity_key: user_id
+  shadow_is_new_values: [1]
+  order_is_usernew: 1
+  enable_ng_crc_replay: false
+  rollout_env_prefix: NG_T9_FRAUD_PRE
+  rollout_salt: ng_t9_fraud_pre_salt_2026
+  shadow_log_table: rcp_risk_score_shadow_log
+  primary_score_table: rcp_risk_score
+  credit_result_table: rcp_product_credit
+  order_table: order_apply
+  default_challenger_version: ng_t9_fraud_pre_v1.0.0
