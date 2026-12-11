@@ -109,3 +109,14 @@
   - `radar_dt_phill_customer_202411.gsm_nrd` 等 `YYYYMMDD` 整型日期在离线变换与线上 ETL 中一律增加下界清洗（`< 19800101.0` 含 `0` 置 `np.nan`）；
   - 停投新客小体量老客租户推荐执行 **“剔除训练（防样本权重污染）+ Out-of-Tenant 零样本验效 + 线上复用主模型 + 策略按绝对 PDO 分数/违约概率设限（禁止按固定拒单比例强行对齐）”**；
   - 离线拉取 `radar_dt_phill_customer_202411` 必须先批量走 `kyc_msisdn` 主索引，**仅对未命中手机的剩余极少数 `NIN`** 按 `chunk_size <= 20`（或 `350` 配 `MAX_EXECUTION_TIME` + 断连重连 + 缓存）查 `kyc_id_num`。
+
+## 15. 生产只读库低带宽与 `rcp_risk_score` 无二级索引的 SQL 侧 PIT 聚合范式
+- **反模式表现**：
+  1. **明细流式回传触发跨区带宽瓶颈**：生产只读从库（`tmp/.env.prod`）本地执行 `GROUP BY` / `JOIN` 极快（`0.4–4s`），但跨区网络行回传速率仅 `~8–10 KB/s`；将上万条 `rcp_risk_score` 或 `order_apply` 明细拉回本机再做 `pandas.merge_asof` 极易超过 `120s` 超时；
+  2. **`rcp_risk_score` 倒序扫主键卡死**：`rcp_risk_score` 仅有 `PRIMARY(id)`、无 `model` / `create_time` 二级索引，执行 `WHERE model = ... ORDER BY id DESC LIMIT 500` 会诱导优化器倒序全表扫描；
+  3. **隐式类型错配**：`rcp_risk_score.tenant_id` 存储为 `VARCHAR`（如 `'200'`），而 `order_apply.tenant_id` 为整型，直接关联易引发隐式转换或内存拼接类型不匹配；
+  4. **大 JSON 过量抽样**：一次拉取 `500` 条 `rcp_risk_score.feature_scores`（约 `250 KB+`）在低带宽下耗时超 `25s`。
+- **硬规矩**：
+  - 对生产只读库做线上模型健康度/Vintage 评估时，**优先在 MySQL 8 服务端完成 PIT-safe 关联与聚合**：使用 `WITH` CTE + `ROW_NUMBER() OVER (PARTITION BY oa.id ORDER BY rs.create_time DESC, rs.id DESC) = 1` 取下单前最新打分，按 `(tenant_id, ym, ROUND(risk_probability, 2), FLOOR(total_score / 5) * 5)` 精细分桶聚合后仅回传 `< 1,000` 行给 Python 加权计算精确 AUC/KS，5 分箱单调性直接由 SQL `NTILE(5)` 回传 `5` 行；
+  - `rcp_risk_score` 与 `order_apply` 联表时显式对齐类型：`oa.tenant_id = CAST(rs.tenant_id AS UNSIGNED)` 且优先走 `order_apply.idx_uid(user_id)`；
+  - 抽查 `rcp_risk_score.feature_scores` 严禁写 `WHERE model = ... ORDER BY id DESC LIMIT N`，改为先 `SELECT MAX(id)`（`< 0.5s`）再按 `id >= max_id - 30000 LIMIT 100` 控制在 `<= 100` 条以内。
