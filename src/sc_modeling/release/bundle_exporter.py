@@ -240,25 +240,65 @@ _DOMAIN_LINEAGE_MAP: dict[str, dict[str, Any]] = {
         "tier": "tier_a_point_lookup",
         "latency_budget_ms": 8,
         "countries": {"UG"},
-        "tables": ["radar_dt_phill_customer", "user_wallet_account"],
+        "tables": ["radar_dt_phill_customer_202411", "radar_dt_phill_customer", "user_wallet_account"],
         "canonical_columns": [
-            "radar_dt_phill_customer.date_key",
-            "radar_dt_phill_customer.mom_deposit_amt_1m",
-            "radar_dt_phill_customer.mom_deposit_amt_3m",
-            "radar_dt_phill_customer.mom_deposit_amt_6m",
-            "radar_dt_phill_customer.mom_withdrawal_amt_3m",
-            "radar_dt_phill_customer.mom_p2p_send_amt_3m",
-            "radar_dt_phill_customer.mom_p2p_received_amt_3m",
-            "radar_dt_phill_customer.mom_bill_payment_amt_3m",
-            "radar_dt_phill_customer.gsm_nta_amt_3m",
-            "radar_dt_phill_customer.gsm_active_days_qty_1m",
-            "radar_dt_phill_customer.gsm_active_days_qty_3m",
-            "radar_dt_phill_customer.gsm_times_blocked_po_qty_3m",
+            "radar_dt_phill_customer_202411.kyc_msisdn",
+            "radar_dt_phill_customer_202411.kyc_id_num",
+            "radar_dt_phill_customer_202411.mom_deposit_amt_6m",
+            "radar_dt_phill_customer_202411.mom_withdrawal_amt_6m",
+            "radar_dt_phill_customer_202411.mom_p2p_send_amt_6m",
+            "radar_dt_phill_customer_202411.mom_p2p_received_amt_6m",
+            "radar_dt_phill_customer_202411.mom_bill_payment_amt_6m",
+            "radar_dt_phill_customer_202411.gsm_nta_amt_3m",
+            "radar_dt_phill_customer_202411.gsm_active_days_qty_6m",
+            "radar_dt_phill_customer_202411.gsm_nrd",
         ],
         "online_sql": (
-            "SELECT rdp.* FROM radar_dt_phill_customer AS rdp "
-            "WHERE RIGHT(rdp.kyc_msisdn, 9) = RIGHT(:user_phone, 9) "
-            "AND rdp.date_key < DATE(:anchor_time) ORDER BY rdp.date_key DESC LIMIT 1"
+            "SELECT rdp.* FROM radar_dt_phill_customer_202411 AS rdp "
+            "WHERE (RIGHT(rdp.kyc_msisdn, 9) = RIGHT(:user_phone, 9) OR rdp.kyc_id_num = :nin_number) "
+            "LIMIT 1"
+        ),
+    },
+    "netease_device": {
+        "tier": "tier_a_point_lookup",
+        "latency_budget_ms": 8,
+        "countries": {"NG", "UG"},
+        "tables": ["netease_device_risk_check_result"],
+        "canonical_columns": [
+            "netease_device_risk_check_result.mem_total",
+            "netease_device_risk_check_result.sd_total",
+            "netease_device_risk_check_result.screen_bright",
+            "netease_device_risk_check_result.screen_info",
+            "netease_device_risk_check_result.os_version",
+            "netease_device_risk_check_result.up_time",
+            "netease_device_risk_check_result.boot_count",
+        ],
+        "online_sql": (
+            "SELECT nd.mem_total, nd.sd_total, nd.screen_bright, nd.screen_info, "
+            "nd.os_version, nd.up_time, nd.boot_count, nd.create_time "
+            "FROM netease_device_risk_check_result AS nd "
+            "WHERE nd.user_id = :user_id AND nd.create_time < :anchor_time "
+            "ORDER BY nd.create_time DESC, nd.id DESC LIMIT 1"
+        ),
+    },
+    "location": {
+        "tier": "tier_a_point_lookup",
+        "latency_budget_ms": 8,
+        "countries": {"NG", "UG"},
+        "tables": ["user_location_record"],
+        "canonical_columns": [
+            "user_location_record.h3_index",
+            "user_location_record.locality",
+            "user_location_record.admin_area",
+            "user_location_record.create_time",
+        ],
+        "online_sql": (
+            "SELECT COUNT(DISTINCT ulr.h3_index) AS d7_loc_distinct_h3_cnt, "
+            "COUNT(DISTINCT ulr.locality) AS d7_loc_distinct_city_cnt "
+            "FROM user_location_record AS ulr "
+            "WHERE ulr.user_id = :user_id "
+            "AND ulr.create_time >= DATE_SUB(:anchor_time, INTERVAL 30 DAY) "
+            "AND ulr.create_time < :anchor_time"
         ),
     },
     "mono": {
@@ -333,8 +373,22 @@ def _infer_feature_domain(
     for feat in feature_names:
         if profile.country == "NG" and feat.startswith("mono_"):
             inferred[feat] = "mono"
-        elif profile.country == "UG" and feat.startswith(("ug_mom_", "ug_gsm_", "ug_wallet_")):
+        elif feat.startswith("d1_"):
+            inferred[feat] = "netease_device"
+        elif feat.startswith("d2_"):
+            inferred[feat] = "device_history"
+        elif feat.startswith("d3_") or feat.startswith("woe_cat_utm_"):
+            inferred[feat] = "attribution"
+        elif feat.startswith("d4_"):
+            inferred[feat] = "kyc_verify"
+        elif feat.startswith("d5_"):
+            inferred[feat] = "co_debt"
+        elif profile.country == "UG" and (
+            feat.startswith(("ug_mom_", "ug_gsm_", "ug_wallet_", "d6_", "woe_cat_wallet_"))
+        ):
             inferred[feat] = "ug_wallet"
+        elif feat.startswith("d7_"):
+            inferred[feat] = "location"
         elif feat.startswith(("ng_cd_", "ug_cd_")):
             inferred[feat] = "co_debt"
         elif feat.startswith(("ng_b_", "ug_b_")):
@@ -409,11 +463,14 @@ def generate_online_transforms_code(
     version: str,
     feature_names: list[str],
     feature_domain: dict[str, str] | None = None,
+    woe_maps: dict[str, dict[str, float]] | None = None,
 ) -> str:
     """Emit zero-dependency pure-Python homologous transforms module for `scorecard-ng`."""
     resolved = _infer_feature_domain(feature_names, feature_domain, profile)
     features_repr = json.dumps(list(feature_names), ensure_ascii=False, indent=4)
     domains_repr = json.dumps(resolved, ensure_ascii=False, indent=4)
+    clean_woe_maps = dict(woe_maps or {})
+    woe_repr = json.dumps(clean_woe_maps, ensure_ascii=False, indent=4)
 
     lines = [
         f'"""Homologous pure-Python online feature transforms for {profile.card_id} ({version}).',
@@ -432,30 +489,95 @@ def generate_online_transforms_code(
         f'ANCHOR_TYPE = "{profile.anchor_type}"',
         f"FEATURES: list[str] = {features_repr}",
         f"FEATURE_DOMAINS: dict[str, str] = {domains_repr}",
-        "",
-        "",
-        "def _to_float_or_nan(val: Any) -> float:",
-        "    if val is None:",
-        '        return float("nan")',
-        "    if isinstance(val, bool):",
-        "        return 1.0 if val else 0.0",
-        "    if isinstance(val, (int, float)):",
-        "        fval = float(val)",
-        '        return float("nan") if math.isnan(fval) else fval',
-        "    s = str(val).strip()",
-        '    if not s or s.lower() in ("nan", "none", "null"):',
-        '        return float("nan")',
-        "    try:",
-        "        return float(s)",
-        "    except ValueError:",
-        '        return float("nan")',
-        "",
-        "",
-        "def prepare_feature_vector(feature_map: dict[str, Any]) -> list[float]:",
-        '    """Extract ordered float vector matching model_meta.json FEATURES for PurePythonTreePredictor."""',
-        "    return [_to_float_or_nan(feature_map.get(col)) for col in FEATURES]",
-        "",
     ]
+    if clean_woe_maps:
+        lines.append(f"WOE_MAPS: dict[str, dict[str, float]] = {woe_repr}")
+    lines.extend(
+        [
+            "",
+            "",
+            "def _to_float_or_nan(val: Any) -> float:",
+            "    if val is None:",
+            '        return float("nan")',
+            "    if isinstance(val, bool):",
+            "        return 1.0 if val else 0.0",
+            "    if isinstance(val, (int, float)):",
+            "        fval = float(val)",
+            '        return float("nan") if math.isnan(fval) else fval',
+            "    s = str(val).strip()",
+            '    if not s or s.lower() in ("nan", "none", "null"):',
+            '        return float("nan")',
+            "    try:",
+            "        return float(s)",
+            "    except ValueError:",
+            '        return float("nan")',
+            "",
+        ]
+    )
+
+    if clean_woe_maps:
+        lines.extend(
+            [
+                "",
+                "def _norm_cat_value(val: Any) -> str:",
+                '    """将线上原始类别值归一化为与离线 LoopFoldWoEEncoder 完全一致的查表键。"""',
+                "    if val is None:",
+                '        return "__MISSING__"',
+                "    if isinstance(val, float) and math.isnan(val):",
+                '        return "__MISSING__"',
+                "    s = str(val).strip()",
+                '    if not s or s.lower() in ("nan", "none", "null"):',
+                '        return "__MISSING__"',
+                "    return s",
+                "",
+                "",
+                "def encode_woe_value(raw_col: str, val: Any) -> float:",
+                '    """使用冻结 WoE 字典将离散类别值编码为连续 WoE 数值，未知低频类别回退 __RARE__。"""',
+                "    mapping = WOE_MAPS.get(raw_col)",
+                "    if not mapping:",
+                "        return _to_float_or_nan(val)",
+                "    key = _norm_cat_value(val)",
+                '    if key == "__MISSING__":',
+                '        return float(mapping.get("__MISSING__", 0.0))',
+                '    return float(mapping.get(key, mapping.get("__RARE__", 0.0)))',
+                "",
+                "",
+                "def prepare_feature_vector(feature_map: dict[str, Any]) -> list[float]:",
+                '    """提取按 FEATURES 顺序排列的浮点特征向量；支持直接传入 woe_cat_* 数值或原始类别键自动编码。"""',
+                "    vec: list[float] = []",
+                "    for col in FEATURES:",
+                "        if col in feature_map:",
+                "            raw_val = feature_map.get(col)",
+                '            if col.startswith("woe_") and col[4:] in WOE_MAPS and not isinstance(raw_val, (int, float)):',
+                "                vec.append(encode_woe_value(col[4:], raw_val))",
+                "            else:",
+                "                vec.append(_to_float_or_nan(raw_val))",
+                "            continue",
+                '        if col.startswith("woe_") and col[4:] in WOE_MAPS:',
+                "            raw_col = col[4:]",
+                '            alt_col = raw_col[4:] if raw_col.startswith("cat_") else raw_col',
+                "            if raw_col in feature_map:",
+                "                vec.append(encode_woe_value(raw_col, feature_map.get(raw_col)))",
+                "            elif alt_col in feature_map:",
+                "                vec.append(encode_woe_value(raw_col, feature_map.get(alt_col)))",
+                "            else:",
+                "                vec.append(encode_woe_value(raw_col, None))",
+                "        else:",
+                '            vec.append(float("nan"))',
+                "    return vec",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "",
+                "def prepare_feature_vector(feature_map: dict[str, Any]) -> list[float]:",
+                '    """Extract ordered float vector matching model_meta.json FEATURES for PurePythonTreePredictor."""',
+                "    return [_to_float_or_nan(feature_map.get(col)) for col in FEATURES]",
+                "",
+            ]
+        )
 
     if profile.country == "UG":
         lines.extend(
@@ -674,9 +796,17 @@ def export_production_bundle(
     """Write homologous transforms, SQL contract, optional NG Mono DDL, canary patch & lineage delta."""
     release_dir.mkdir(parents=True, exist_ok=True)
     resolved = _infer_feature_domain(feature_names, feature_domain, profile)
+    meta_payload = json.loads(Path(meta_path).read_text(encoding="utf-8")) if Path(meta_path).exists() else {}
+    woe_maps = meta_payload.get("woe_maps") if isinstance(meta_payload, dict) else None
 
     sql_contract = build_online_sql_contract(profile, feature_names, resolved)
-    transforms_src = generate_online_transforms_code(profile, version, feature_names, resolved)
+    transforms_src = generate_online_transforms_code(
+        profile,
+        version,
+        feature_names,
+        resolved,
+        woe_maps=woe_maps,
+    )
     canary_patch = build_canary_routing_patch(profile, version, canary_ratio=canary_ratio)
     lineage_md = generate_lineage_delta_markdown(profile, version, feature_names, resolved)
 

@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import yaml
+from sklearn.metrics import brier_score_loss
 
 from features.ng_a_transforms import NG_A_BASELINE_20_FEATURES, apply_ng_a_features
 from sc_modeling.config import CardProfile
@@ -18,6 +20,7 @@ from sc_modeling.gates.keep_drop_oracle import compute_metrics, score_champion_m
 from sc_modeling.gates.parity_gate import load_online_predictor_module, verify_model_parity
 from sc_modeling.harness.trace_logger import check_release_trace_gate
 from sc_modeling.loop.auto_fe_loop import _build_baseline_matrix, _load_domain_frames
+from sc_modeling.loop.model_loop import _compute_ece, _load_loop_frame
 from sc_modeling.monitor.baseline import build_monitor_baseline
 from sc_modeling.primitives.recipe_engine import execute_recipe, load_recipe
 from sc_modeling.release.bundle_exporter import export_production_bundle
@@ -248,16 +251,6 @@ def release_multidomain_on_locked_oot(
         raise FileNotFoundError(f"OOT vault not found ({vault_path}). Run auto-fe first.")
 
     vault = json.loads(vault_path.read_text(encoding="utf-8"))
-    domain_frames = _load_domain_frames(dataset_dir)
-    spine_df = domain_frames["spine"].copy()
-    time_col = "anchor_time" if "anchor_time" in spine_df.columns else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
-    label_col = str(profile.schema_contract.get("label_col", "label_bad"))
-
-    sorted_spine = spine_df.sort_values(time_col, kind="mergesort").reset_index(drop=True)
-    oot_start = int(vault["oot_row_start"])
-    dev_spine = sorted_spine.iloc[:oot_start].copy()
-    oot_spine = sorted_spine.iloc[oot_start:].copy()
-
     default_recipe = profile.default_recipe_path or (
         profile.project_root
         / "features"
@@ -265,22 +258,71 @@ def release_multidomain_on_locked_oot(
         / ("ng_full_lifecycle.yaml" if profile.country == "NG" else "ug_full_lifecycle.yaml")
     )
     resolved_recipe = (recipe_path or default_recipe).resolve()
-    recipe_spec = load_recipe(resolved_recipe)
-
-    cand_df, recipe_meta = execute_recipe(recipe_spec, domain_frames, profile)
-    base_df, _ = _build_baseline_matrix(domain_frames, cand_df, profile)
-    merged_df = base_df.merge(
-        cand_df[[c for c in cand_df.columns if c == "order_id" or c not in base_df.columns]],
-        on="order_id",
-        how="left",
-    ).set_index("order_id")
-
+    raw_recipe = yaml.safe_load(resolved_recipe.read_text(encoding="utf-8")) or {}
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     features = list(meta["features"])
+    label_col = str(profile.schema_contract.get("label_col", "label_bad"))
 
-    x_dev = merged_df.loc[dev_spine["order_id"].to_numpy(), features].apply(pd.to_numeric, errors="coerce")
-    x_oot = merged_df.loc[oot_spine["order_id"].to_numpy(), features].apply(pd.to_numeric, errors="coerce")
-    y_oot = oot_spine[label_col].to_numpy(dtype=np.int64)
+    # 区分声明式特征配方（含 numeric_features/woe_categorical_features，如 ug_a_prod_v1.yaml / ng_pre_fraud_v1.yaml）
+    # 与自动特征衍生配方（含 domains/primitives 的 full_lifecycle 配方）
+    uses_loop_transforms = (
+        ("numeric_features" in raw_recipe)
+        or ("woe_categorical_features" in raw_recipe)
+        or (profile.card_id in ("ug_a_prod", "ng_pre_fraud"))
+    )
+
+    recipe_meta: dict[str, Any] = {}
+    if uses_loop_transforms:
+        combined_df, _ = _load_loop_frame(profile, dataset_dir=dataset_dir)
+        time_col = (
+            "anchor_time"
+            if "anchor_time" in combined_df.columns
+            else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
+        )
+        sorted_all = combined_df.sort_values([time_col, "order_id"], kind="mergesort").reset_index(drop=True)
+        oot_ids = set(vault.get("oot_order_ids", []))
+        if "order_id" in sorted_all.columns and oot_ids:
+            oot_mask = sorted_all["order_id"].isin(oot_ids)
+            dev_spine = sorted_all[~oot_mask].copy().reset_index(drop=True)
+            oot_spine = sorted_all[oot_mask].copy().reset_index(drop=True)
+        else:
+            oot_start = int(vault["oot_row_start"])
+            dev_spine = sorted_all.iloc[:oot_start].copy().reset_index(drop=True)
+            oot_spine = sorted_all.iloc[oot_start:].copy().reset_index(drop=True)
+
+        x_dev = _resolve_release_feature_matrix(dev_spine, features, meta)
+        x_oot = _resolve_release_feature_matrix(oot_spine, features, meta)
+        y_oot = oot_spine[label_col].to_numpy(dtype=np.int64)
+    else:
+        domain_frames = _load_domain_frames(dataset_dir)
+        spine_df = domain_frames["spine"].copy()
+        time_col = (
+            "anchor_time"
+            if "anchor_time" in spine_df.columns
+            else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
+        )
+        sorted_spine = spine_df.sort_values(time_col, kind="mergesort").reset_index(drop=True)
+        oot_ids = set(vault.get("oot_order_ids", []))
+        if "order_id" in sorted_spine.columns and oot_ids:
+            oot_mask = sorted_spine["order_id"].isin(oot_ids)
+            dev_spine = sorted_spine[~oot_mask].copy().reset_index(drop=True)
+            oot_spine = sorted_spine[oot_mask].copy().reset_index(drop=True)
+        else:
+            oot_start = int(vault["oot_row_start"])
+            dev_spine = sorted_spine.iloc[:oot_start].copy().reset_index(drop=True)
+            oot_spine = sorted_spine.iloc[oot_start:].copy().reset_index(drop=True)
+
+        recipe_spec = load_recipe(resolved_recipe)
+        cand_df, recipe_meta = execute_recipe(recipe_spec, domain_frames, profile)
+        base_df, _ = _build_baseline_matrix(domain_frames, cand_df, profile)
+        merged_df = base_df.merge(
+            cand_df[[c for c in cand_df.columns if c == "order_id" or c not in base_df.columns]],
+            on="order_id",
+            how="left",
+        ).set_index("order_id")
+        x_dev = merged_df.loc[dev_spine["order_id"].to_numpy(), features].apply(pd.to_numeric, errors="coerce")
+        x_oot = merged_df.loc[oot_spine["order_id"].to_numpy(), features].apply(pd.to_numeric, errors="coerce")
+        y_oot = oot_spine[label_col].to_numpy(dtype=np.int64)
 
     online_mod = load_online_predictor_module(profile.predictor_path)
     pure_tree = online_mod.PurePythonTreePredictor(meta["tree_structure_dump"])
@@ -308,12 +350,13 @@ def release_multidomain_on_locked_oot(
         true_labels=y_oot,
     )
 
-    # Safely evaluate Champion Swap-Set only when existing champion features overlap identically
-    champ_metrics: dict[str, float] | None = None
+    # Safely evaluate Champion Swap-Set via champion_meta_path or historical domain_champion_scores.parquet
+    champ_metrics: dict[str, Any] | None = None
     ks_lift: float | None = None
     swap_set: dict[str, Any] | None = None
     champ_status = "new_card_or_feature_set_upgraded"
-    if profile.champion_meta_path.exists():
+    champ_scores_path = dataset_dir / "domain_champion_scores.parquet"
+    if (not uses_loop_transforms) and profile.champion_meta_path.exists():
         champ_meta = json.loads(profile.champion_meta_path.read_text(encoding="utf-8"))
         champ_feats = list(champ_meta.get("features", []))
         if champ_feats and all(f in merged_df.columns for f in champ_feats):
@@ -332,6 +375,114 @@ def release_multidomain_on_locked_oot(
                 "swap_out_bad_rate": round(float(y_oot[swap_out].mean()), 4) if swap_out.any() else None,
             }
             champ_status = "compared"
+    elif champ_scores_path.exists() and "order_id" in oot_spine.columns:
+        champ_df = pd.read_parquet(champ_scores_path)
+        oot_c = oot_spine[["order_id"]].merge(champ_df, on="order_id", how="left")
+        if "champ_total_score" in oot_c.columns:
+            c_raw = pd.to_numeric(oot_c["champ_total_score"], errors="coerce")
+            valid_mask = (c_raw.fillna(-1.0) > 0.0).to_numpy()
+            if int(valid_mask.sum()) >= 10:
+                y_sub = y_oot[valid_mask]
+                # 老分 total_score 为正分好客向，取负号对齐 bad_is_1 极性
+                s_champ_sub = -c_raw.to_numpy(dtype=np.float64)[valid_mask]
+                p_cand_sub = p_oot[valid_mask]
+                champ_sub_m = compute_metrics(y_sub, s_champ_sub)
+                cand_sub_m = compute_metrics(y_sub, p_cand_sub)
+                champ_metrics = {
+                    "covered_count": int(valid_mask.sum()),
+                    "covered_rate": round(float(valid_mask.mean()), 4),
+                    "uncovered_count": int((~valid_mask).sum()),
+                    "champion_covered_ks": champ_sub_m["ks"],
+                    "champion_covered_auc": champ_sub_m["auc"],
+                    "challenger_covered_ks": cand_sub_m["ks"],
+                    "challenger_covered_auc": cand_sub_m["auc"],
+                    **champ_sub_m,
+                }
+                if (~valid_mask).sum() >= 20:
+                    uncov_m = compute_metrics(y_oot[~valid_mask], p_oot[~valid_mask])
+                    champ_metrics["challenger_uncovered_ks"] = uncov_m["ks"]
+                    champ_metrics["challenger_uncovered_auc"] = uncov_m["auc"]
+                    champ_metrics["challenger_uncovered_bad_rate"] = round(float(y_oot[~valid_mask].mean()), 4)
+                ks_lift = round(cand_sub_m["ks"] - champ_sub_m["ks"], 5)
+                thr_c = float(np.quantile(s_champ_sub, 0.70))
+                thr_n = float(np.quantile(p_cand_sub, 0.70))
+                swap_in = (~(p_cand_sub >= thr_n)) & (s_champ_sub >= thr_c)
+                swap_out = (p_cand_sub >= thr_n) & (~(s_champ_sub >= thr_c))
+                swap_set = {
+                    "compared_subset": "champion_scored_orders",
+                    "swap_in_count": int(swap_in.sum()),
+                    "swap_in_bad_rate": round(float(y_sub[swap_in].mean()), 4) if swap_in.any() else None,
+                    "swap_out_count": int(swap_out.sum()),
+                    "swap_out_bad_rate": round(float(y_sub[swap_out].mean()), 4) if swap_out.any() else None,
+                }
+                champ_status = "compared_historical_scores"
+
+    # 计算 OOT 多周期（FPD15/FPD7/FPD1）、分租户、分月与 Cutoff ROI 明细
+    oot_multi_horizon: dict[str, Any] = {}
+    for hz in ("fpd15", "fpd7", "fpd1"):
+        if hz in oot_spine.columns and not oot_spine[hz].isna().any():
+            y_hz = oot_spine[hz].to_numpy(dtype=np.int64)
+            m_hz = compute_metrics(y_hz, p_oot)
+            m_hz["bad_rate"] = round(float(y_hz.mean()), 4)
+            m_hz["brier"] = round(float(brier_score_loss(y_hz, p_oot)), 5)
+            m_hz["ece"] = round(float(_compute_ece(y_hz, p_oot)), 5)
+            oot_multi_horizon[hz] = m_hz
+
+    oot_tenant_slices: list[dict[str, Any]] = []
+    if "tenant_id" in oot_spine.columns:
+        for tid, grp in oot_spine.groupby("tenant_id", sort=True):
+            idx_t = grp.index.to_numpy()
+            if len(idx_t) >= 20:
+                m_t = compute_metrics(y_oot[idx_t], p_oot[idx_t])
+                oot_tenant_slices.append(
+                    {
+                        "tenant_id": int(tid),
+                        "n": int(len(idx_t)),
+                        "bad_rate": round(float(y_oot[idx_t].mean()), 4),
+                        **m_t,
+                    }
+                )
+
+    oot_monthly_slices: list[dict[str, Any]] = []
+    ym_series = pd.to_datetime(oot_spine[time_col]).dt.strftime("%Y-%m")
+    for ym, grp in oot_spine.groupby(ym_series, sort=True):
+        idx_m = grp.index.to_numpy()
+        if len(idx_m) >= 30:
+            m_m = compute_metrics(y_oot[idx_m], p_oot[idx_m])
+            oot_monthly_slices.append(
+                {
+                    "ym": str(ym),
+                    "n": int(len(idx_m)),
+                    "bad_rate": round(float(y_oot[idx_m].mean()), 4),
+                    **m_m,
+                }
+            )
+
+    oot_cutoff_roi: list[dict[str, Any]] = []
+    base_bad = float(y_oot.mean()) if len(y_oot) else 0.0
+    scaling = meta.get("score_scaling", profile.score_scaling)
+    b_score = float(scaling.get("base_score", 600.0))
+    b_pdo = float(scaling.get("pdo", 50.0))
+    for rej_pct in (5, 10, 15, 20, 30, 40, 50):
+        thr = float(np.percentile(p_oot, 100 - rej_pct))
+        rej_mask = p_oot >= thr
+        pass_mask = ~rej_mask
+        rej_bad = float(y_oot[rej_mask].mean()) if rej_mask.any() else 0.0
+        pass_bad = float(y_oot[pass_mask].mean()) if pass_mask.any() else 0.0
+        p_clip = float(np.clip(thr, 1e-6, 1.0 - 1e-6))
+        pdo_cut = float(np.clip(b_score - (b_pdo / np.log(2.0)) * np.log(p_clip / (1.0 - p_clip)), 300.0, 850.0))
+        oot_cutoff_roi.append(
+            {
+                "reject_pct": rej_pct,
+                "prob_threshold": round(thr, 5),
+                "pdo_score_cutoff": round(pdo_cut, 1),
+                "rejected_n": int(rej_mask.sum()),
+                "rejected_bad_rate": round(rej_bad, 4),
+                "approved_bad_rate": round(pass_bad, 4),
+                "bad_rate_reduction_bps": round((base_bad - pass_bad) * 10000.0, 1),
+                "recall_bad_pct": round(float(y_oot[rej_mask].sum() / max(y_oot.sum(), 1)) * 100.0, 2),
+            }
+        )
 
     # 发布包目录统一携带租户 ID 前缀（如 t9_<version> / t8_9_200_<version>）
     release_dir = profile.tmp_root / "release" / profile.scoped_dir_name(version)
@@ -394,6 +545,10 @@ def release_multidomain_on_locked_oot(
         "oot_ks_lift_vs_champion": ks_lift,
         "oot_prob_psi": round(score_psi, 5),
         "swap_set": swap_set,
+        "oot_multi_horizon": oot_multi_horizon,
+        "oot_tenant_slices": oot_tenant_slices,
+        "oot_monthly_slices": oot_monthly_slices,
+        "oot_cutoff_roi": oot_cutoff_roi,
         "parity_passed": bool(parity.passed and bundle_info["online_transforms_parity"]["passed"]),
         "parity_details": parity.to_dict(),
         "trace_gate": trace_gate,

@@ -340,6 +340,42 @@ def _load_loop_frame(
             combined = pd.concat([spine.reset_index(drop=True), feat_df.drop(columns=dup_cols).reset_index(drop=True)], axis=1)
             return combined, cn_names
 
+        if profile.card_id == "ug_a_prod" or "ug_a_prod_transforms" in transforms_mod:
+            from features.ug_a_prod_transforms import (
+                FEATURE_CN_NAMES as UG_A_PROD_CN_NAMES,
+                build_ug_a_prod_feature_frame,
+            )
+
+            cn_names.update(UG_A_PROD_CN_NAMES)
+            spine = pd.read_parquet(ds_dir / "spine.parquet")
+            spine["anchor_time"] = pd.to_datetime(spine["anchor_time"])
+            spine = spine.sort_values(["anchor_time", "order_id"], kind="mergesort")
+            nat_col = profile.natural_person_col.split(".")[-1]
+            dedup_col = "nin_number" if "nin_number" in spine.columns else (nat_col if nat_col in spine.columns else None)
+            if profile.is_new == 1 and dedup_col:
+                spine = spine.drop_duplicates(dedup_col, keep="first")
+            spine = spine.reset_index(drop=True)
+
+            eval_path = ds_dir / "domain_eval_labels.parquet"
+            if eval_path.exists():
+                eval_df = pd.read_parquet(eval_path)
+                extra_cols = [c for c in ("fpd1", "fpd7", "fpd15") if c in eval_df.columns and c not in spine.columns]
+                if extra_cols:
+                    spine = spine.merge(eval_df[["order_id"] + extra_cols], on="order_id", how="left")
+
+            d_nd = pd.read_parquet(ds_dir / "domain_netease_device.parquet") if (ds_dir / "domain_netease_device.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_dh = pd.read_parquet(ds_dir / "domain_device_history.parquet") if (ds_dir / "domain_device_history.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_attr = pd.read_parquet(ds_dir / "domain_attribution.parquet") if (ds_dir / "domain_attribution.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_kyc = pd.read_parquet(ds_dir / "domain_kyc_verify.parquet") if (ds_dir / "domain_kyc_verify.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_cd = pd.read_parquet(ds_dir / "domain_co_debt.parquet") if (ds_dir / "domain_co_debt.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_wal = pd.read_parquet(ds_dir / "domain_ug_wallet.parquet") if (ds_dir / "domain_ug_wallet.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_loc = pd.read_parquet(ds_dir / "domain_location.parquet") if (ds_dir / "domain_location.parquet").exists() else pd.DataFrame(columns=["order_id"])
+
+            feat_df, _, _ = build_ug_a_prod_feature_frame(spine, d_nd, d_dh, d_attr, d_kyc, d_cd, d_wal, d_loc)
+            dup_cols = [c for c in feat_df.columns if c in spine.columns]
+            combined = pd.concat([spine.reset_index(drop=True), feat_df.drop(columns=dup_cols).reset_index(drop=True)], axis=1)
+            return combined, cn_names
+
         bundle = load_multidomain_bundle(ds_dir)
         combined = pd.concat(
             [
@@ -397,13 +433,19 @@ def _prepare_non_oot_splits(
     n_folds = int(cv_cfg.get("n_time_folds", 3))
     meta_share_of_non_oot = min(0.30, max(0.08, meta_ratio / max(1.0 - oot_ratio, 0.25)))
 
+    # B 卡老客允许同一自然人跨时间窗进入验证集，通过 enforce_entity_isolation=false 保留全量时序老客样本
+    enforce_entity_iso = bool(cv_cfg.get("enforce_entity_isolation", True))
+
     meta_start = int(len(non_oot) * (1.0 - meta_share_of_non_oot))
     dev_raw = non_oot.iloc[:meta_start].copy().reset_index(drop=True)
     meta_raw = non_oot.iloc[meta_start:].copy().reset_index(drop=True)
 
-    dev_entities = set(dev_raw[entity_col].dropna().astype(str))
-    meta_val_df = meta_raw[~meta_raw[entity_col].astype(str).isin(dev_entities)].copy().reset_index(drop=True)
-    if len(meta_val_df) == 0:
+    if enforce_entity_iso:
+        dev_entities = set(dev_raw[entity_col].dropna().astype(str))
+        meta_val_df = meta_raw[~meta_raw[entity_col].astype(str).isin(dev_entities)].copy().reset_index(drop=True)
+        if len(meta_val_df) == 0:
+            meta_val_df = meta_raw.copy()
+    else:
         meta_val_df = meta_raw.copy()
 
     init_train_end = max(60, int(len(dev_raw) * 0.40))
@@ -418,8 +460,9 @@ def _prepare_non_oot_splits(
         va_slice = dev_raw.iloc[tr_end:va_end].copy()
         tr_max_t = pd.to_datetime(tr_slice[time_col]).max()
         va_slice = va_slice[pd.to_datetime(va_slice[time_col]) > tr_max_t].copy()
-        tr_ents = set(tr_slice[entity_col].dropna().astype(str))
-        va_slice = va_slice[~va_slice[entity_col].astype(str).isin(tr_ents)].copy()
+        if enforce_entity_iso:
+            tr_ents = set(tr_slice[entity_col].dropna().astype(str))
+            va_slice = va_slice[~va_slice[entity_col].astype(str).isin(tr_ents)].copy()
         if len(tr_slice) >= 40 and len(va_slice) >= 15:
             folds.append((tr_slice, va_slice))
 
@@ -756,6 +799,7 @@ def _build_loop_model_meta(
         "model_version": version,
         "model_family": family,
         "tenant_id": profile.tenant_ids[0] if profile.tenant_ids else 9,
+        "tenant_ids": list(profile.tenant_ids),
         "country": profile.country,
         "anchor_type": profile.anchor_type,
         "algorithm": "LightGBM",

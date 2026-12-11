@@ -1,0 +1,224 @@
+recipe_id: ug_a_prod_v1
+country: UG
+tenant_ids:
+  - 89
+  - 90
+  - 91
+anchor_type: credit_granting
+description: >-
+  乌干达首贷主力租户（89/90/91）多域授信 A 卡 V1 特征配方。严格限定授信锚点
+  （order_apply.create_time）前不可变 7 大域特征（D1 NetEase 设备 / D2 换机 /
+  D3 归因 / D4 KYC 申贷 / D5 跨租户共债 / D6 钱包GSM / D7 贷前GPS定位），
+  彻底剔除 user_phone_device.*、user_extra.last_login_* 等就地覆写列、
+  date_key 时间代理（radar_dt_phill_customer_202411.date_key 恒为 2025-07-15）
+  及任何 NG 专属表字段；跨期方向一致、低 PSI、折内 WoE 编码。
+selection_summary:
+  chosen_set: set_20_refined
+  n_total_features: 20
+  n_numeric: 19
+  n_woe_categorical: 1
+  lgbm_depth3_cv_ks: 0.19262
+  lgbm_depth3_cv_auc: 0.62347
+  lgbm_depth3_mv_ks: 0.09353
+  lgbm_depth3_mv_auc: 0.55164
+  woe_lr_l2_cv_ks: 0.17301
+  woe_lr_l2_cv_auc: 0.60061
+  score_psi_oof_vs_mv: 0.1403
+  top1_shap_share: 0.1776
+  top2_shap_share: 0.2794
+
+numeric_features:
+  - name: d4_log_req_loan
+    cn_name: 申贷金额对数log1p
+    lineage: user_loan_info.loan_amount, user_info.loan_amount
+    coverage: 0.8183
+    iv_fpd15_dev: 0.05727
+    psi_early_late: 0.0304
+    shap_share_pct: 10.18
+    risk_direction: '-'
+    monotone_constraint: 0
+  - name: d7_loc_distinct_h3_cnt
+    cn_name: 贷前定位覆盖H3网格数
+    lineage: user_location_record.h3_index
+    coverage: 0.3889
+    iv_fpd15_dev: 0.02593
+    psi_early_late: 0.0601
+    shap_share_pct: 9.24
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d6_mom_p2p_recv_amt_6m
+    cn_name: 6月内P2P收款金额
+    lineage: radar_dt_phill_customer_202411.mom_p2p_received_amt_6m
+    coverage: 0.8277
+    iv_fpd15_dev: 0.03757
+    psi_early_late: 0.01
+    shap_share_pct: 8.33
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d1_nd_screen_bright
+    cn_name: 屏幕亮度
+    lineage: netease_device_risk_check_result.screen_bright
+    coverage: 0.7916
+    iv_fpd15_dev: 0.03229
+    psi_early_late: 0.0114
+    shap_share_pct: 6.86
+    risk_direction: +
+    monotone_constraint: 0
+  - name: d1_nd_mem_total_mb
+    cn_name: 设备总内存(MB)
+    lineage: netease_device_risk_check_result.mem_total
+    coverage: 0.7916
+    iv_fpd15_dev: 0.04897
+    psi_early_late: 0.0184
+    shap_share_pct: 5.79
+    risk_direction: '-'
+    monotone_constraint: 0
+  - name: d1_nd_screen_area_mp
+    cn_name: 屏幕分辨率面积(百万像素)
+    lineage: netease_device_risk_check_result.screen_info
+    coverage: 0.7916
+    iv_fpd15_dev: 0.0313
+    psi_early_late: 0.0142
+    shap_share_pct: 5.79
+    risk_direction: '-'
+    monotone_constraint: 0
+  - name: d3_log_reg_to_credit_sec
+    cn_name: 注册至授信耗时对数
+    lineage: user_info.create_time, rcp_product_credit.create_time
+    coverage: 1.0
+    iv_fpd15_dev: 0.02628
+    psi_early_late: 0.0318
+    shap_share_pct: 5.46
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d4_email_digit_ratio
+    cn_name: 邮箱前缀数字占比
+    lineage: user_info.email
+    coverage: 0.8252
+    iv_fpd15_dev: 0.01821
+    psi_early_late: 0.0131
+    shap_share_pct: 5.02
+    risk_direction: '-'
+    monotone_constraint: 0
+  - name: d1_nd_log_up_time_h
+    cn_name: 开机时长对数log1p(h)
+    lineage: netease_device_risk_check_result.up_time
+    coverage: 0.7916
+    iv_fpd15_dev: 0.02529
+    psi_early_late: 0.0202
+    shap_share_pct: 4.61
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d1_nd_os_major
+    cn_name: Android系统主版本号
+    lineage: netease_device_risk_check_result.os_version
+    coverage: 0.7916
+    iv_fpd15_dev: 0.02955
+    psi_early_late: 0.0311
+    shap_share_pct: 4.54
+    risk_direction: +
+    monotone_constraint: 0
+  - name: d6_gsm_nrd
+    cn_name: GSM入网时长/首次记录天数(nrd)
+    lineage: radar_dt_phill_customer_202411.gsm_nrd
+    coverage: 0.8277
+    iv_fpd15_dev: 0.02575
+    psi_early_late: 0.0038
+    shap_share_pct: 3.63
+    risk_direction: +
+    monotone_constraint: 0
+  - name: d4_loan_to_income_ratio
+    cn_name: 申贷金额/月收入比
+    lineage: user_loan_info.loan_amount, user_loan_info.monthly_income
+    coverage: 0.8183
+    iv_fpd15_dev: 0.03177
+    psi_early_late: 0.0318
+    shap_share_pct: 3.08
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d3_credit_hour
+    cn_name: 授信小时(0-23)
+    lineage: rcp_product_credit.create_time, order_apply.create_time
+    coverage: 1.0
+    iv_fpd15_dev: 0.01509
+    psi_early_late: 0.0075
+    shap_share_pct: 2.55
+    risk_direction: '-'
+    monotone_constraint: 0
+  - name: d1_nd_boot_count
+    cn_name: 设备启动次数
+    lineage: netease_device_risk_check_result.boot_count
+    coverage: 0.7916
+    iv_fpd15_dev: 0.02539
+    psi_early_late: 0.0332
+    shap_share_pct: 2.44
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d6_gsm_nta_amt_3m
+    cn_name: 3月内GSM消费额(nta)
+    lineage: radar_dt_phill_customer_202411.gsm_nta_amt_3m
+    coverage: 0.8277
+    iv_fpd15_dev: 0.03104
+    psi_early_late: 0.007
+    shap_share_pct: 1.48
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d5_co_settled_ratio
+    cn_name: 他租户放款结清率
+    lineage: order_apply.id_card, order_apply.loan_time, order_repay.status
+    coverage: 1.0
+    iv_fpd15_dev: 0.0
+    psi_early_late: 0.0
+    shap_share_pct: 1.15
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d5_co_funded_cnt
+    cn_name: 他租户同NIN历史放款单数
+    lineage: order_apply.id_card, order_apply.loan_time
+    coverage: 1.0
+    iv_fpd15_dev: 0.0
+    psi_early_late: 0.0
+    shap_share_pct: 1.13
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d2_log_secs_since_last_swap
+    cn_name: 距上次换机秒数对数
+    lineage: user_device_update_log.create_time, order_apply.create_time
+    coverage: 0.8078
+    iv_fpd15_dev: 0.03056
+    psi_early_late: 0.0025
+    shap_share_pct: 0.72
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: d6_gsm_active_days_6m
+    cn_name: 6月内GSM活跃天数
+    lineage: radar_dt_phill_customer_202411.gsm_active_days_qty_6m
+    coverage: 0.8277
+    iv_fpd15_dev: 0.02727
+    psi_early_late: 0.0058
+    shap_share_pct: 0.25
+    risk_direction: '-'
+    monotone_constraint: -1
+
+woe_categorical_features:
+  - name: woe_cat_utm_source
+    raw_col: cat_utm_source
+    cn_name: 安装归因UTM来源WoE
+    lineage: user_install_attribution.utm_source
+    smoothing: 40.0
+    min_count: 30
+    coverage: 1.0
+    iv_fpd15_dev: 0.11603
+    psi_early_late: 0.0105
+    shap_share_pct: 17.76
+    risk_direction: +
+    monotone_constraint: 1
+
+excluded_tables_and_columns:
+  - user_phone_device.* (主从就地覆写表，禁止使用)
+  - user_extra.last_login_* (可覆写最近登录状态)
+  - user_info.modify_count, selfie_status, pic_status, *_review_status
+  - radar_dt_phill_customer_202411.date_key / d6_wallet_snapshot_age_days (date_key 恒为 2025-07-15，为 anchor_time 代理泄漏)
+  - cat_nd_phone_brand, cat_nd_model, cat_nd_network_type, cat_nd_os_major, cat_nd_sdk_ip24, cat_admin_area (PSI > 0.25)
+  - d1_nd_mem_to_sd_ratio, d1_nd_hit_root, d2_app_reinstall_cnt, d4_monthly_expenses, d5_co_prior_7d_cnt 等跨期反转特征
+  - bvn_no, rcp_crc_*, rcp_fcr_*, user_mono_*, user_bank_statement_* (严格 NG 隔离禁入 UG)
