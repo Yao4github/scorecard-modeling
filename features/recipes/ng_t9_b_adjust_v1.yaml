@@ -1,0 +1,131 @@
+recipe_id: ng_t9_b_adjust_v1
+country: NG
+tenant_id: 9
+anchor_type: settlement_adjust
+description: Nigeria Tenant 9 (E4moni) Reloan Settlement-Adjust B-Card V1 Recipe (strictly
+  PIT <= T_settle, anti-Simpson within-tier vetted, collinearity < 0.85, low PSI,
+  fold-safe WoE).
+selection_summary:
+  n_total_features: 11
+  n_numeric: 10
+  n_woe_categorical: 1
+  oot_locked_count: 3137
+  composite: 0.640928
+  gam_cv_auc: 0.65452
+  gam_cv_ks: 0.23232
+  gam_within_tier_auc: 0.62051
+  gam_max_gain_share: 0.3226
+  d2_cv_auc: 0.6606
+  d2_cv_ks: 0.2419
+  d2_within_tier_auc: 0.62808
+  d2_max_gain_share: 0.299
+numeric_features:
+- name: loc_cnt_90d
+  cn_name: 近90天定位总次数
+  lineage: user_location_record.create_time
+  coverage: 0.4934
+  iv_dev: 0.07611
+  psi_early_recent: 0.1736
+  within_tier_rho: 0.1103
+  risk_direction: +
+  monotone_constraint: 1
+- name: hist_early_repay_cnt
+  cn_name: 历史提前结清笔数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.14716
+  psi_early_recent: 0.008
+  within_tier_rho: -0.0639
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_tenure_days
+  cn_name: 首贷至结清锚点借贷账龄(天)
+  lineage: order_apply.loan_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.12524
+  psi_early_recent: 0.0378
+  within_tier_rho: -0.0105
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: prev_overdue_days_calc
+  cn_name: 最近结清订单自然日逾期天数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.0245
+  psi_early_recent: 0.0213
+  within_tier_rho: 0.0724
+  risk_direction: +
+  monotone_constraint: 1
+- name: cd_settled_cnt
+  cn_name: 结清锚点前他平台已结清笔数
+  lineage: order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.0
+  psi_early_recent: 0.0
+  within_tier_rho: -0.039
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: credit_promotion_cnt
+  cn_name: 历史授信提额次数
+  lineage: rcp_product_credit.credit_limit
+  coverage: 0.9979
+  iv_dev: 0.08127
+  psi_early_recent: 0.0175
+  within_tier_rho: 0.0204
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: hist_avg_reborrow_interval_hours
+  cn_name: 历史相邻复借平均间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 0.6374
+  iv_dev: 0.11935
+  psi_early_recent: 0.0542
+  within_tier_rho: -0.0839
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: user_reg_tenure_days
+  cn_name: 用户注册至结清锚点天数
+  lineage: user_info.create_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.09519
+  psi_early_recent: 0.1022
+  within_tier_rho: -0.0261
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ui_monthly_income
+  cn_name: 申报月收入
+  lineage: user_info.monthly_income
+  coverage: 0.9661
+  iv_dev: 0.01731
+  psi_early_recent: 0.0209
+  within_tier_rho: -0.0458
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: nd_has_record
+  cn_name: 是否有PIT网易设备快照
+  lineage: netease_device_risk_check_result.id
+  coverage: 1.0
+  iv_dev: 0.00657
+  psi_early_recent: 0.0
+  within_tier_rho: -0.0262
+  risk_direction: '-'
+  monotone_constraint: -1
+woe_categorical_features:
+- name: woe_cat_ui_industry
+  raw_col: cat_ui_industry
+  cn_name: 所属行业WoE
+  lineage: user_info.industry
+  smoothing: 25.0
+  min_count: 20
+  coverage: 0.1202
+  iv_dev: 0.0209
+  psi_early_recent: 0.0305
+  risk_direction: +
+  monotone_constraint: 1
+excluded_tables_and_columns:
+- user_features (mixed global horizon)
+- user_phone_device.* (in-place updateById overwrite)
+- user_extra.last_login_* (mutable single-row overwrite)
+- rcp_crc_risk_control_features.* (in-place upsert overwrite)
+- device_risk_record.* / user_mono_account.* (0% coverage in Tenant 9)
+- high-PSI absolute credit_limit & loan_amount columns (PSI > 0.25)

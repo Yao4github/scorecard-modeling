@@ -391,8 +391,12 @@ def _infer_feature_domain(
             inferred[feat] = "location"
         elif feat.startswith(("ng_cd_", "ug_cd_")):
             inferred[feat] = "co_debt"
-        elif feat.startswith(("ng_b_", "ug_b_")):
+        elif feat.startswith(("ng_b_", "ug_b_", "hist_", "prev_")):
+            # 历史复借累计与上一笔结清履约特征统一归口 reloan_history 域
             inferred[feat] = "reloan_history"
+        elif feat.startswith(("user_reg_", "ui_")):
+            # 用户注册账龄与静态基础档案特征按国家归口 kyc_verify_ng / kyc_verify_ug 域
+            inferred[feat] = "kyc_verify_ng" if profile.country == "NG" else "kyc_verify_ug"
         elif feat.startswith(("ord_live_", "ug_ord_live_")):
             inferred[feat] = "order_liveness"
         elif feat.startswith(("kyc_ng_", "kyc_ug_")):

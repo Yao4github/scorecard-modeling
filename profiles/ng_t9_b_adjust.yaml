@@ -1,0 +1,201 @@
+card_id: ng_t9_b_adjust
+description: "Nigeria Tenant 9 (E4moni) Reloan Settlement-Adjust B-Card v1.0 (anchor=settlement_adjust T_settle)"
+country: NG
+currency: NGN
+anchor_type: settlement_adjust
+routing_scene: ng_t9_reloan_b
+natural_person_col: order_apply.bvn_no
+tenant_ids:
+  - 9
+is_new: 0
+database: uganda_db
+
+champion:
+  version: none
+  meta_path: ../scorecard-ng/app/algorithm/ng_t9_b_adjust_champion_none/model_meta.json
+  target_polarity: bad_is_1
+
+candidate:
+  target_polarity: bad_is_1
+  transforms_module: features/ng_t9_b_adjust_transforms.py
+  registry_path: features/ng_t9_b_adjust_feature_registry.json
+  recipe_path: features/recipes/ng_t9_b_adjust_v1.yaml
+  pit_sql_path: data/pit_sql/ng_t9_b_adjust/spine.sql
+  default_dataset_path: tmp/datasets/prod/ng_t9_b_adjust/modeling_table.parquet
+  default_multidomain_dir: tmp/datasets/prod/ng_t9_b_adjust
+  enriched_catalog_path: profiles/catalog_ng_t9_b_adjust_enriched.json
+
+schema_contract:
+  order_id_col: order_apply.id
+  entity_id_col: order_apply.bvn_no
+  anchor_time_col: order_apply.last_refund_time
+  due_date_col: order_apply.first_must_refund_time
+  overdue_days_col: order_apply.overdue_days
+  label_col: label_bad
+  dpd_threshold: 15
+  maturity_buffer_days: 15
+
+allowed_tables:
+  - order_apply
+  - order_repay
+  - rcp_product_credit
+  - netease_device_risk_check_result
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - user_location_record
+  - user_info
+  - user_extra
+  - user_install_attribution
+  - radar_bvn_info_v2
+  - rcp_crc_report
+
+anchor_forbidden_tables:
+  - user_liveness_log
+  - face_compare_record
+  - user_mono_account
+  - user_bank_statement_transaction
+  - device_risk_record
+  - device_risk_detail
+  - device_app_feature
+
+forbidden_tables:
+  - radar_dt_phill_customer
+  - radar_dt_phill_customer_202411
+  - user_wallet_account
+  - user_wallet_acgetmsisdnkycinfo
+  - risk_all_result_kyc
+  - user_features
+  - user_phone_device
+
+forbidden_feature_columns:
+  - order_apply.history_repay_count
+  - order_apply.status
+  - order_apply.overdue_days
+  - order_apply.overdue_interest
+  - order_apply.refund_amount
+  - order_apply.extension_amount
+  - order_apply.extension_time
+  - order_apply.reject_time
+  - rcp_crc_risk_control_features.user_label
+  - user_info.score
+  - user_info.is_scored
+  - user_extra.last_login_device
+  - user_extra.last_login_device_token
+  - user_extra.last_login_wifi_address
+  - user_extra.last_login_ip
+  - user_info.modify_count
+  - user_info.selfie_status
+  - user_info.pic_status
+  - user_info.nin_review_status
+  - user_info.work_review_status
+  - user_info.edu_review_status
+
+pit_rules:
+  detail_tables:
+    - order_repay
+    - rcp_product_credit
+    - netease_device_risk_check_result
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - user_location_record
+    - user_install_attribution
+    - radar_bvn_info_v2
+    - rcp_crc_report
+  device_tables:
+    - netease_device_risk_check_result
+  anchor_forbidden_columns:
+    - order_apply.liveness_score
+    - order_apply.machine_review_time
+    - order_apply.personnel_review_time
+    - order_apply.fr_similarity
+  forbidden_string_literals_with_device_risk:
+    - ORDER_SUCCESS
+
+domains:
+  spine:
+    sql_path: data/pit_sql/ng_t9_b_adjust/spine.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NG Tenant 9 mature DPD>=15 reloan settlement-adjust spine (>=2025-12-01)"
+  eval_labels:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_eval_labels.sql
+    tier: Analysis-Only
+    join_key: order_id
+    granularity: one_to_one
+    allow_post_loan_attribution: true
+    description: "Evaluation-only FPD1/FPD7/FPD15/FPD30 & order outcome metadata (NEVER enter features)"
+  reloan_history:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_reloan_history.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "In-tenant prior loaned orders strictly settled/created <= T_settle"
+  repay_behavior:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_repay_behavior.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "In-tenant order_repay attempts & settlement speed <= T_settle"
+  credit_trajectory:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_credit_trajectory.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "rcp_product_credit credit limit & pricing trajectory <= T_settle"
+  device_netease:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_device_netease.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NetEase device snapshot + device swap & app reinstall logs <= T_settle"
+  location:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_location.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "90d user_location_record GPS & H3 history <= T_settle"
+  co_debt:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Cross-tenant BVN co-debt orders <= T_settle"
+  profile_static:
+    sql_path: data/pit_sql/ng_t9_b_adjust/domain_profile_static.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Static user_info, immutable user_extra registration, attribution, BVN radar & CRC report metadata <= T_settle"
+
+cv_protocol:
+  n_time_folds: 3
+  meta_val_ratio: 0.10
+  oot_ratio: 0.15
+  enforce_entity_isolation: false
+  min_positive_folds: 2
+  delta_ks_threshold: 0.003
+  delta_auc_threshold: 0.001
+  max_single_fold_drop: 0.005
+
+quality_gates:
+  max_missing_rate: 0.95
+  max_abs_corr: 0.95
+  warn_psi: 0.15
+  max_psi: 0.25
+  min_iv: 0.02
+
+score_scaling:
+  method: PDO_Formula
+  base_score: 600
+  pdo: 50
+  score_min: 300
+  score_max: 850
+  cutoffs: [0.18, 0.25, 0.32, 0.40, 0.50]
+
+stop_conditions:
+  max_feature_rounds: 25
+  max_model_rounds: 15
+  patience: 5
+  same_error_limit: 3
+  max_candidates_per_round: 3

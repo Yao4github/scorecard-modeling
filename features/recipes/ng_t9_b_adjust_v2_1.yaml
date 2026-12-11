@@ -1,0 +1,125 @@
+recipe_id: ng_t9_b_adjust_v2_1
+country: NG
+tenant_id: 9
+anchor_type: settlement_adjust
+description: Nigeria Tenant 9 (E4moni) Reloan Settlement-Adjust B-Card V2.1 Pure-Numeric Recipe
+  (strictly PIT <= T_settle, loc_* & presence switches purged, outlier-capped, anti-Simpson
+  within-tier vetted, collinearity < 0.85, low PSI, zero WoE dictionary dependency).
+selection_summary:
+  n_total_features: 10
+  n_numeric: 10
+  n_woe_categorical: 0
+  oot_locked_count: 3137
+  composite: 0.605222
+  gam_cv_auc: 0.6288
+  gam_cv_ks: 0.19674
+  gam_within_tier_auc: 0.58036
+  gam_max_gain_share: 0.3651
+  d2_cv_auc: 0.6291
+  d2_cv_ks: 0.19709
+  d2_within_tier_auc: 0.58262
+  d2_max_gain_share: 0.323
+numeric_features:
+- name: hist_early_repay_cnt
+  cn_name: 历史提前结清笔数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.14716
+  psi_early_recent: 0.008
+  within_tier_rho: -0.0639
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_avg_reborrow_interval_hours
+  cn_name: 历史相邻复借平均间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 0.6374
+  iv_dev: 0.11935
+  psi_early_recent: 0.0542
+  within_tier_rho: -0.0839
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: prev_early_repay_days
+  cn_name: 最近结清订单提前还款天数
+  lineage: order_apply.first_must_refund_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.02157
+  psi_early_recent: 0.0176
+  within_tier_rho: -0.0775
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: user_reg_tenure_days
+  cn_name: 用户注册至结清锚点天数
+  lineage: user_info.create_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.09519
+  psi_early_recent: 0.1022
+  within_tier_rho: -0.0261
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ui_monthly_income
+  cn_name: 申报月收入
+  lineage: user_info.monthly_income
+  coverage: 0.9661
+  iv_dev: 0.01731
+  psi_early_recent: 0.0209
+  within_tier_rho: -0.0458
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_tenure_days
+  cn_name: 首贷至结清锚点借贷账龄(天)
+  lineage: order_apply.loan_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.12524
+  psi_early_recent: 0.0378
+  within_tier_rho: -0.0105
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: prev_repay_partial_77_cnt
+  cn_name: 最近结清订单部分还款次数
+  lineage: order_repay.order_id, order_repay.status
+  coverage: 0.3937
+  iv_dev: 0.01412
+  psi_early_recent: 0.1495
+  within_tier_rho: -0.0414
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_last_reborrow_interval_hours
+  cn_name: 上次历史复借间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 0.6374
+  iv_dev: 0.09624
+  psi_early_recent: 0.0399
+  within_tier_rho: -0.0748
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_overdue_order_ratio
+  cn_name: 历史逾期结清笔数占比
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.01328
+  psi_early_recent: 0.0024
+  within_tier_rho: 0.0259
+  risk_direction: '-'
+  monotone_constraint: 1
+- name: hist_overdue_trend_last_minus_prev
+  cn_name: 最近两笔逾期天数恶化差值
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 0.6376
+  iv_dev: 0.08225
+  psi_early_recent: 0.0048
+  within_tier_rho: 0.0313
+  risk_direction: +
+  monotone_constraint: 1
+woe_categorical_features: []
+excluded_tables_and_columns:
+- user_features (mixed global horizon)
+- user_phone_device.* (in-place updateById overwrite)
+- user_extra.last_login_* (mutable single-row overwrite)
+- rcp_crc_risk_control_features.* (in-place upsert overwrite)
+- device_risk_record.* / user_mono_account.* (0% coverage in Tenant 9)
+- loc_* (early-period collection-switch proxy violating monotonicity)
+- nd_has_record / repay_has_records / crc_has_pit_report / crc_report_status (presence
+  switches)
+- woe_cat_last_repay_pay_type (removed in V2.1 due to ~0.0% TreeSHAP share; eliminates
+  online WoE dictionary dependency)
+- high-PSI absolute credit_limit & loan_amount columns (PSI > 0.25)

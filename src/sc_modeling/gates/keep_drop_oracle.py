@@ -128,10 +128,16 @@ def build_time_splits(
     }
     vault_path.write_text(json.dumps(vault_payload, indent=2), encoding="utf-8")
 
-    # Enforce entity isolation between Dev and Meta-Val
-    dev_entities = set(dev_raw[entity_col].dropna().astype(str))
-    meta_val_df = meta_raw[~meta_raw[entity_col].dropna().astype(str).isin(dev_entities)].copy()
-    if len(meta_val_df) == 0:
+    # B 卡老客天然跨时间折重复借款，通过 cv_protocol.enforce_entity_isolation 控制是否按自然人跨折剔除（默认 True 保 A 卡零变化）
+    enforce_entity_iso = bool(cv_cfg.get("enforce_entity_isolation", True))
+
+    # Enforce entity isolation between Dev and Meta-Val when configured
+    if enforce_entity_iso:
+        dev_entities = set(dev_raw[entity_col].dropna().astype(str))
+        meta_val_df = meta_raw[~meta_raw[entity_col].dropna().astype(str).isin(dev_entities)].copy()
+        if len(meta_val_df) == 0:
+            meta_val_df = meta_raw.copy()
+    else:
         meta_val_df = meta_raw.copy()
 
     # Expanding time folds within Dev
@@ -148,8 +154,9 @@ def build_time_splits(
         va_slice = dev_raw.iloc[tr_end:va_end].copy()
         tr_max_t = pd.to_datetime(tr_slice[time_col]).max()
         va_slice = va_slice[pd.to_datetime(va_slice[time_col]) > tr_max_t].copy()
-        tr_ents = set(tr_slice[entity_col].dropna().astype(str))
-        va_slice = va_slice[~va_slice[entity_col].astype(str).isin(tr_ents)].copy()
+        if enforce_entity_iso:
+            tr_ents = set(tr_slice[entity_col].dropna().astype(str))
+            va_slice = va_slice[~va_slice[entity_col].astype(str).isin(tr_ents)].copy()
         if len(tr_slice) >= 50 and len(va_slice) >= 20:
             folds.append((tr_slice, va_slice))
 
