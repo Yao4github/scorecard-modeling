@@ -308,8 +308,9 @@ def fetch_shadow_daily_bundle(
         f"WHERE tenant_id = %(tenant_id)s AND is_new = %(is_new)s "
         f"AND model = %(primary_model)s AND create_time >= %(since)s{until_clause}"
     )
+    # rcp_product_credit 线上授信额度列名为 credit_limit，映射为 credit_amount 供下游兼容校验
     credit_sql = (
-        f"SELECT id, tenant_id, user_id, credit_amount, status, score_model, risk_score, create_time "
+        f"SELECT id, tenant_id, user_id, credit_limit AS credit_amount, status, score_model, risk_score, create_time "
         f"FROM {credit_table} "
         f"WHERE tenant_id = %(tenant_id)s AND create_time >= %(since)s{until_clause}"
     )
