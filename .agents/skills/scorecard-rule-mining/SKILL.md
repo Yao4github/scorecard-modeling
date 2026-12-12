@@ -91,3 +91,13 @@ SC_MODEL_OUTPUT_ROOT=tmp/rule_mine_e2e_verify uv run sc-model critic-check --pro
 2. `critic_packet.json`：`rules_audit` 下 3 项检查状态明确，关键数值（如 `non_negative_gain`、`conflict_rate`）不为 `null`，存在 `WARN/BLOCK` 时明细数组非空；
 3. 若验证 `release-oot`（仅在允许解封或测试孤立 OOT 时）：`release_report.json` 中 `rules_oot_summary` 不包含 `rulebook_oot_obj` 或自嵌套的 `rules_oot_summary` 键；
 4. 验收完成后删除 `tmp/rule_mine_e2e_verify`，确保正式 `tmp/` 与 `runs/` 零污染。
+
+---
+
+## 4. 负增益纯评分卡退出准则与基线对照列防污染
+
+1. **允许 0 规则退出准则（严禁为凑规则强行叠加负收益规则）**：
+   - 对高区分度评分卡（如 Dev `KS > 0.40`），若候选专家规则与自动规则在评分卡放行残差池内的边际坏账率仍低于评分卡截断线，导致 `rule_mine_report.json` 中 `non_negative_gain == false`（联合漏斗在 Pass 70%/75%/80%/85% 均劣于纯评分卡）：
+   - 严禁带病传 `--rules-path` 进入 `release-oot`；经独立穷举核验与 Critic 复核确认后，**果断采纳纯评分卡口径发版**（`critic-check` 与 `release-oot` 均不传 `--rules-path`），并在交付报告专节如实归档 `rule-mine` 负增益审计结论。
+2. **基线对照分数列防污染**：
+   - 当主宽表（`modeling_table.parquet`）附带同源对比用的外部/历史基线模型分列（如 `base_ug_adjust_v1_prob`、`base_*`）时，审核 `rulebook_dev.json` 与 `rule_mine_report.json` 必须核查并人工剔除任何由 `base_*` 对照列衍生的规则（避免将其误当业务特征入规或生成错误血缘）。

@@ -140,3 +140,13 @@
   - 凡 NG 离线 PIT SQL 与特征契约读取 BVN 官方手机号，一律使用 `COALESCE(NULLIF(radar_bvn_info_v2.mobile, ''), radar_bvn_info_v2.phone_number) AS bvn_radar_phone`（或等价读取 `user_info.bvn_phone`），排查覆盖骤降时优先核对 `XYCLoan` 新老渠道 Handler 落库代码；
   - 严禁读取 `user_info.employment_type / monthly_expenses / industry / years_of_employment` 作为首贷特征；读取历史缓存 Parquet 时必须强制按表/列白名单剔除 `upd_*` 等禁用残留列；
   - 规则挖掘必须遵循 **“先审计 `XYCLoan` 现役规则去重 → Dev 算叠加现役评分卡的 Swap-Set 边际净增量 → 通过/捞回规则逐列缺失注入 Fail-Closed 单测 + 严禁绕过硬拒 → Locked OOT 一次性裁决”** 闭环。
+
+## 18. 复贷提单 B 卡展期子单污染、`order_extra` 覆写黑名单与新 Profile 路由/配方对齐
+- **反模式表现**：
+  1. **展期子单混入提单建模与共债计数**：UG 复贷队列中 `order_apply.loan_type = 'EXTENSION'` 展期子单占比约 `10.5%`（`89/90/91` 实测 `3,531` 笔、`85` `56` 笔）且复用母单 `order_extra` 记录，直接纳入会扭曲提单样本密度与共债指标；
+  2. **仅拉黑 `order_apply.coupon_amount` 漏掉其余机人审/贷后覆写列**：`XYCLoan` 在机审及贷后核销/催收分单阶段会原地覆写 `order_apply.reduce_amount / sign_amount / repay_*_discount / head_photo_path / third_photo_path / liveness_result / liveness_score / fr_result / fr_similarity / loan_type` 及 `order_extra.approve_dispatch_status / approve_id / approve_name / approve_dispatch_time / machine_check_status / delayed_payment / last_lending_id / contract_path`；
+  3. **新生产 Profile 遗漏路由注册或未回写最终 `recipe_path`**：未在 `model_loop.py` / `oot_release.py` 注册新 `card_id` 分支导致回退到 `load_multidomain_bundle`，或迭代至 `v2_1` 后仍让 `profiles/<card>.yaml` 的 `candidate.recipe_path` 指向初版 `v1` 配方。
+- **硬规矩**：
+  - 复贷提单 B 卡的离线 Spine、历史借还/跨租户共债 PIT SQL、线上 `scorecard-ng` ETL 与 `XYCLoan` Shadow 路由（`excludeLoanTypes: ["EXTENSION"]`）必须全链路统一排除 `COALESCE(order_apply.loan_type, 'NORMAL') = 'EXTENSION'`；
+  - `order_extra` 仅 `order_extra.ip_address / wifi_address / order_devicetoken / app_package` 为不可变提单环境快照，上述机审/贷后覆写列必须全量加入 `forbidden_feature_columns`；
+  - 新建生产 Profile 须同步检查并补齐 `src/sc_modeling/loop/model_loop.py`（`_load_loop_frame`）与 `src/sc_modeling/critic/oot_release.py`（`uses_loop_transforms`）的对称分支；多轮配方收敛定稿后、运行 `critic-check` / `release-oot` 前，必须同步更新 `profiles/<card>.yaml` 的 `candidate.recipe_path` 并复跑 `pit-lint`。
