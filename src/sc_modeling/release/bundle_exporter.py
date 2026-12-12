@@ -96,15 +96,19 @@ _DOMAIN_LINEAGE_MAP: dict[str, dict[str, Any]] = {
             "radar_bvn_info_v2.first_name",
             "radar_bvn_info_v2.last_name",
             "radar_bvn_info_v2.dob",
+            # 兼容 YOU_VERIFY（仅写 radar_bvn_info_v2.mobile）与 EASE_ID（双写 mobile/phone_number）双渠道
+            "radar_bvn_info_v2.mobile",
             "radar_bvn_info_v2.phone_number",
             "user_bvn_bank_check.status",
             "user_bvn_modify_info.modify_seq",
             "user_emergent_contact_info.phone",
         ],
+        # 线上点查优先取 radar_bvn_info_v2.mobile，空串或 NULL 时回退 radar_bvn_info_v2.phone_number
         "online_sql": (
             "SELECT ui.first_name, ui.sur_name, ui.birthday, ui.bvn_phone, "
             "rbi.first_name AS bvn_first_name, rbi.last_name AS bvn_last_name, "
-            "rbi.dob AS bvn_dob, rbi.phone_number AS bvn_radar_phone, ubc.status AS bvn_bank_check_status, "
+            "rbi.dob AS bvn_dob, COALESCE(NULLIF(rbi.mobile, ''), rbi.phone_number) AS bvn_radar_phone, "
+            "ubc.status AS bvn_bank_check_status, "
             "ubm.modify_seq AS bvn_modify_seq FROM user_info AS ui "
             "LEFT JOIN radar_bvn_info_v2 AS rbi ON rbi.bvn = ui.bvn_no AND rbi.create_time < :anchor_time "
             "LEFT JOIN user_bvn_bank_check AS ubc ON ubc.user_id = ui.id AND ubc.create_time < :anchor_time "

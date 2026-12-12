@@ -19,7 +19,8 @@ SELECT
     rbi.last_name AS bvn_last_name,
     rbi.dob AS bvn_dob,
     rbi.sex AS bvn_sex,
-    rbi.phone_number AS bvn_radar_phone,
+    -- 兼容 EASE_ID（双写 radar_bvn_info_v2.mobile 与 radar_bvn_info_v2.phone_number）与 YOU_VERIFY（仅写 radar_bvn_info_v2.mobile）双渠道
+    COALESCE(NULLIF(rbi.mobile, ''), rbi.phone_number) AS bvn_radar_phone,
     rbi.phone_number2 AS bvn_radar_phone2,
     rbi.email AS bvn_radar_email,
     rbi.create_time AS bvn_info_create_time,
