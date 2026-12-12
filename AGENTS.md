@@ -24,6 +24,7 @@
 8. **测试与自检输出零污染**：`pytest` 通过 `tests/conftest.py` 设置 `SC_MODEL_OUTPUT_ROOT` 全程隔离至 `tmp_path`；独立 `sc-model score-harness` 输出隔离至 `tmp/harness_runs/`；严禁把合成测试数据写入正式 `tmp/` 或 `runs/`。
 9. **模型进展与 A/B 台账索引**：全量模型版本演进、Locked OOT 指标、Shadow/Canary 灰度与线上监控进展统一记录于 [model-progress-and-ab-testing.md](../scorecard-ng/docs/model-progress-and-ab-testing.md)；每次 `release-oot` 发版或 `monitor-daily` / `monitor-vintage` 巡检后须同步更新。
 10. **新版本模型命名强校验门禁**：`sc-model release-oot` 在解封 OOT 与校验 Trace 之前强制校验 `--version` 符合 `<country>_<tenant_tag>_<card>_<scene>_v<major>.<minor>.<patch>`（总长度 `<= 48`，国别、`tenant_tag` 严格升序及 `anchor_type` 与 Profile 完全匹配，如 `ng_t9_a_credit_v2.0.0`、`ng_t9_fraud_pre_v1.0.0`）；不合规一律阻断发版（[version_naming.py](./src/sc_modeling/release/version_naming.py)）。
+11. **跨模块字典契约显式校验与真实产物断言红线**：跨模块消费结构化字典（如 `audit_rulebook` → `critic_gate`、`evaluate_rulebook_on_oot` → `oot_release`）严禁凭记忆使用 `.get(key, [])` / `.get(key)` 静默兜底未对齐键名（否则会将 `WARN/BLOCK` 吞成空列表或产出 `null` 字段）；修改链路或新增子命令后，除合成单测外必须在 `SC_MODEL_OUTPUT_ROOT=tmp/<isolated>` 隔离目录执行真实数据 E2E 冒烟并逐键核验落盘 JSON（关键指标非 `null`、告警详情非空、无运行期对象或自嵌套冗余键），验证完毕清理临时目录。
 
 ---
 
@@ -39,38 +40,38 @@
    - **多域自动数据剖析**：统计各域月度 PIT 覆盖率、JSON 键覆盖率、单变量 IV/KS/PSI 排行并生成挖掘假设清单；若存在 `domain_slices.parquet` 同步输出 13 维切片分析。
 4. `uv run sc-model slice-mine --profile <card> [--dataset-dir <dir>] [--slice-by all]`
    - **13 维 Cohort 分类挖掘与贷后归因**：输出分群坏账率概览、切片特征 IV 异质性矩阵、贷前优×贷后劣误放归因 Top 特征及 `sliced_iv_heatmap.png`（严格禁止 `post_loan_rating` / `in_loan_rating` / 内部旧评级进入训练特征）。
-4. `uv run sc-model mine-loop --profile <card> [--domains crc,device,fcr,location]`
+5. `uv run sc-model mine-loop --profile <card> [--domains crc,device,fcr,location]`
    - **多域自动化特征挖掘 Agent Loop**：按“CRC → 设备 App/手势/环境/图谱 → FCR → 定位 → Fold WoE”批队列自动跑通 Gate 2/3/4/5，产出累积最优 `model_meta.json` 与 Tier-1/Tier-2 上线清单。
-5. `uv run sc-model auto-fe --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--max-final-features 35]`
+6. `uv run sc-model auto-fe --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--max-final-features 35]`
    - **全生命周期声明式特征自动提取 Loop（v0.5）**：基于 6 大时间安全原语（`event_window`、`funnel_transition`、`co_debt_graph`、`cross_verify`、`mono_tx_miner`、`ug_wallet_panel`）执行 YAML 配方，强制过 Country/Anchor 门禁、稀疏域双轨 `KEEP_CONDITIONAL`（如 NG Mono）及 TreeSHAP 后向剪枝与 Gate 5 线上一致性校验。
-6. `uv run sc-model model-loop --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--ablate-labels fpd15,fpd7,fpd1]`
+7. `uv run sc-model model-loop --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--ablate-labels fpd15,fpd7,fpd1]`
    - **通用多模型族建模 Loop**：解耦特征变换模块，内置 Gate 2 数值+类别双扰动哨兵、Gate 3 跨期方向稳定性、5 模型族对比（`lgbm_gam` / `lgbm_depth2` / `lgbm_depth3` / `woe_lr` / `blend` + 单调约束）、多标签消融、PDO 600/50 校准与 Gate 5 一致性校验（实战防泄漏反模式见 `skills/anti_leakage_lessons.md`）。
    - **新卡默认 Agent Loop 闭环**：新卡上线默认沿 `model-loop → rule-mine → critic-check → release-oot` 推进（对纯评分卡热修场景，`critic-check` 与 `release-oot` 的 `--rules-path` 保持可选不阻断）。
-7. `uv run sc-model rule-mine --profile <card> --meta-path <path> [--dataset-dir <dir>] [--mode both|reject|rescue] [--candidates-in <path>]`
-   - **Dev-Only 联合规则挖掘与护栏审计（Hard-Reject-First）**：物理剔除 Locked OOT（`oot_accessed: false`），基于现役/候选模型预测分执行拒绝/灰区捞回三轨挖掘与 `--candidates-in` 外部候选合并，内置黑名单防泄漏校验、**月度覆盖率断崖门禁（Coverage Cliff Gate）**、**Fail-Closed 缺失注入自检**与 Dev 联合漏斗评估，输出声明式 `rulebook_dev.json` 与 `rule_mine_report.json`。
-5. `uv run sc-model pit-lint --profile <card> [--domains all]`
+8. `uv run sc-model rule-mine --profile <card> --meta-path <path> [--dataset-dir <dir>] [--mode both|reject|rescue] [--candidates-in <path>]`
+   - **Dev-Only 联合规则挖掘与护栏审计（Hard-Reject-First）**：物理剔除 Locked OOT（`oot_accessed: false`），基于现役/候选模型预测分执行拒绝/灰区捞回三轨挖掘与 `--candidates-in` 外部候选合并，内置黑名单防泄漏校验、**月度覆盖率断崖门禁（Coverage Cliff Gate）**、**Fail-Closed 缺失注入自检**与 Dev 联合漏斗评估，输出声明式 `rulebook_dev.json` 与 `rule_mine_report.json`（完整操作闭环与隔离 E2E 校验清单见 `.agents/skills/scorecard-rule-mining/SKILL.md`）。
+9. `uv run sc-model pit-lint --profile <card> [--domains all]`
    - **Gate 1（PIT SQL 静态 AST 校验）**：检查表白名单、禁用黑名单（含 `order_apply.history_repay_count` / `rcp_crc_risk_control_features.user_label` / `ORDER_SUCCESS`）、明细时间 `< order_apply.create_time` 约束。
-6. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`
-   - **Gate 2 + Gate 3（防泄漏哨兵 + 特征质量门控）**：验证时间与实体折间零重叠、Fit/Transform 扰动哨兵不变性、缺失率/方差/共线性/IV/跨月 PSI。
-7. `uv run sc-model evaluate --profile <card> [--candidates f1,f2]`
-   - **Gate 4（Time-CV Keep/Drop 裁判）**：复现现役 Champion 基线，在 3 折 Expanding Time-Split 上评估候选特征，输出 `KEEP` / `DROP` 并追加写入 `runs/experiment_ledger.jsonl`。
-9. `uv run sc-model diagnose --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--run-id <id>]`
-   - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵或无 Champion 降级 Lift/ROI 图）及 `diagnostics_summary.json` 供独立 Critic 审图。
-10. `uv run sc-model critic-check --profile <card> --meta-path <path> --run-id <id> [--rules-path <rulebook_dev.json>]`
+10. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`
+    - **Gate 2 + Gate 3（防泄漏哨兵 + 特征质量门控）**：验证时间与实体折间零重叠、Fit/Transform 扰动哨兵不变性、缺失率/方差/共线性/IV/跨月 PSI。
+11. `uv run sc-model evaluate --profile <card> [--candidates f1,f2]`
+    - **Gate 4（Time-CV Keep/Drop 裁判）**：复现现役 Champion 基线，在 3 折 Expanding Time-Split 上评估候选特征，输出 `KEEP` / `DROP` 并追加写入 `runs/experiment_ledger.jsonl`。
+12. `uv run sc-model diagnose --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--run-id <id>]`
+    - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵或无 Champion 降级 Lift/ROI 图）及 `diagnostics_summary.json` 供独立 Critic 审图。
+13. `uv run sc-model critic-check --profile <card> --meta-path <path> --run-id <id> [--rules-path <rulebook_dev.json>]`
     - **Layer 3（独立 Critic 红旗门禁与审图包）**：执行 7 项确定性红旗检查与 Gate 5 Parity，传入可选 `--rules-path` 时额外执行 3 项规则确定性审计（黑名单/覆盖率断崖、Fail-Closed 缺失安全、拒/捞冲突与联合漏斗非负收益）并写入 `rules_audit`，导出 `critic_packet.json` 后按 `.agents/skills/scorecard-critic/SKILL.md` 移交独立只读子代理审图（未获 `APPROVE` 禁止解封 OOT）。
-11. `uv run sc-model score-harness [--traps-only]`
+14. `uv run sc-model score-harness [--traps-only]`
     - **Layer 4（Harness 自身综合打分）**：运行 15 条防泄漏/极性/稳定性陷阱（`harness/score_harness.py`）+ 3 组 Macro E2E 基准任务 + CLI 轨迹纪律断言，输出 `tmp/harness_runs/harness_scorecard.json`。
-9. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
-   - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
-9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20] [--rules-path <rulebook_dev.json>] [--skip-trace-gate]`
-   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：解封前默认强制校验真实 `tmp/traces/<card_id>_trace.jsonl`（须有 `pit-lint` PASS、目标 `meta_path` 的最新 `critic-check` PASS 且开发期零 OOT 访问；紧急排查需显式传 `--skip-trace-gate`），随后评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`monitor_baseline.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`；传入可选 `--rules-path` 时在同一次 OOT 解封中同步验收并导出声明式 `rulebook_oot.json`、`rule_parity_golden.json` 及 `release_report.json` 中的 `rules_oot_summary`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
-10. `uv run sc-model monitor-baseline --profile <card> --version <ver> [--dataset <file> | --dataset-dir <dir>]`
+15. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
+    - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
+16. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20] [--rules-path <rulebook_dev.json>] [--skip-trace-gate]`
+    - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：解封前默认强制校验真实 `tmp/traces/<card_id>_trace.jsonl`（须有 `pit-lint` PASS、目标 `meta_path` 的最新 `critic-check` PASS 且开发期零 OOT 访问；紧急排查需显式传 `--skip-trace-gate`），随后评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`monitor_baseline.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`；传入可选 `--rules-path` 时在同一次 OOT 解封中同步验收并导出声明式 `rulebook_oot.json`、`rule_parity_golden.json` 及 `release_report.json` 中的 `rules_oot_summary`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
+17. `uv run sc-model monitor-baseline --profile <card> --version <ver> [--dataset <file> | --dataset-dir <dir>]`
     - **Monitoring Loop 基线补建**：为已发布版本回填生成 `monitor_baseline.json`（固定 OOT 10 分箱边界、特征 CSI 基线与中文特征分基线，新版本在 `release-oot` 时自动导出）。
-11. `uv run sc-model monitor-daily --profile <card> --version <ver> --env <test|prod> [--since <dt>] [--window-days 7] [--parity-samples 100]`
+18. `uv run sc-model monitor-daily --profile <card> --version <ver> --env <test|prod> [--since <dt>] [--window-days 7] [--parity-samples 100]`
     - **Monitoring Loop（T+1 无标签巡检）**：只读核查 `rcp_risk_score_shadow_log` 写入覆盖率、P99 延迟、空值/常数输出、Score PSI、中文特征分贡献 PSI、抽样 CRC Online Parity 与原始特征 CSI；返回退出码 `0=GREEN / 1=YELLOW / 2=RED` 并追加入账 `runs/<scoped_card_id>_monitor_ledger.jsonl`。
-12. `uv run sc-model monitor-vintage --profile <card> --version <ver> --env <test|prod> [--since <dt>] [--horizons 1,7,15]`
+19. `uv run sc-model monitor-vintage --profile <card> --version <ver> --env <test|prod> [--since <dt>] [--horizons 1,7,15]`
     - **Monitoring Loop（成熟放款表现与灰度晋级裁判）**：严格按 `first_must_refund_time + horizon < 当前日期` 过滤成熟订单，同源评估主/影 `KS / AUC / 5 分箱单调性 / 校准偏差 / Swap-Set`，并结合近 7 日 `monitor-daily` 输出确定性放量裁判（`HOLD_*` / `PROMOTE_TO_CANARY_20*` / `REJECT_PROMOTE` / `BLOCK_BY_DAILY_RED`），仅输出建议补丁，严禁自动切流。
-13. `uv run sc-model monitor-diagnose --profile <card> --version <ver> --run-id <id>`
+20. `uv run sc-model monitor-diagnose --profile <card> --version <ver> --run-id <id>`
     - **Monitoring Loop（异常归因与 Critic 审图包）**：`YELLOW/RED` 时生成 4 张非交互诊断图并做根因三分类（`ENGINEERING_INCIDENT` / `TRAFFIC_MIX_SHIFT` / `MODEL_DECAY`），按 `.agents/skills/scorecard-monitor-critic/SKILL.md` 移交独立只读子代理审图，仅 `MODEL_DECAY` 允许输出 `retrain_brief.json`。
 
 ---
