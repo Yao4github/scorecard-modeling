@@ -147,6 +147,13 @@ def evaluate_daily_monitor_frames(
     alerts: list[dict[str, Any]] = []
     overall_status = "GREEN"
 
+    # 提前解析现役主模型口径：无现役主模型（如 none）时跳过主路 rcp_risk_score 覆盖率对比，避免误报 NO_TRAFFIC
+    champion_version = str(
+        mon_cfg.get("online_primary_model")
+        or profile.raw.get("champion", {}).get("version", "")
+    ).strip()
+    has_primary_model = bool(champion_version and champion_version.lower() != "none")
+
     # Step 1: 计算 Shadow 写入覆盖率（按 entity_key 去重：NG A 卡用 bvn_no，UG/B 卡用 tenant_id:user_id）
     explicit_entity_key = mon_cfg.get("entity_key")
     if explicit_entity_key in ("user_id", "bvn_no"):
@@ -163,7 +170,22 @@ def evaluate_daily_monitor_frames(
     shadow_unique = len(shadow_entities)
     shadow_rows_n = int(len(shadow_df))
 
-    if primary_unique == 0:
+    if not has_primary_model:
+        # 无现役主模型场景（online_primary_model: none）无法与主路分数表对齐计算覆盖率；
+        # 仅当影子表本身在窗口内无任何流水时才触发 NO_TRAFFIC 告警
+        coverage_ratio = None
+        if shadow_rows_n == 0:
+            cov_status = "YELLOW"
+            alerts.append(
+                {
+                    "code": "NO_TRAFFIC",
+                    "severity": "YELLOW",
+                    "detail": "无现役主模型场景下 Shadow 旁路在统计窗口内无流量",
+                }
+            )
+        else:
+            cov_status = "GREEN"
+    elif primary_unique == 0:
         coverage_ratio = None
         cov_status = "YELLOW"
         alerts.append({"code": "NO_TRAFFIC", "severity": "YELLOW", "detail": "主路 rcp_risk_score 在统计窗口内无流量"})
@@ -445,10 +467,6 @@ def evaluate_daily_monitor_frames(
                             float((sub_probs >= thr_sha).mean()), 4
                         )
 
-    champion_version = str(
-        mon_cfg.get("online_primary_model")
-        or profile.raw.get("champion", {}).get("version", "")
-    )
     exit_code = STATUS_TO_EXIT_CODE[overall_status]
     report: dict[str, Any] = {
         "passed": overall_status == "GREEN",

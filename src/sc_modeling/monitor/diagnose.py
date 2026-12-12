@@ -29,7 +29,9 @@ import pandas as pd
 from sc_modeling.config import CardProfile
 from sc_modeling.monitor.ledger import append_monitor_ledger, load_monitor_ledger
 
+# 工程故障类告警集合：包含空流量 NO_TRAFFIC，防止冷启动或无主路流时误判 MODEL_DECAY
 _ENGINEERING_ALERT_CODES: set[str] = {
+    "NO_TRAFFIC",
     "PARITY_DRIFT",
     "LOW_SHADOW_COVERAGE",
     "CONSTANT_OUTPUT",
