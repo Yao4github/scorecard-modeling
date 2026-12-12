@@ -203,6 +203,10 @@ stop_conditions:
 monitor:
   monitor_tenant_ids: [89, 90, 91]
   online_primary_model: ug_momo_v1
+  # 历史 UG 首贷老模型（ug_momo_v1）未落库 rcp_risk_score.model，允许匹配 NULL/空串以消除主路 NO_TRAFFIC 误报
+  primary_model_allow_null: true
+  # 历史 UG 首贷 rcp_risk_score.create_time 为 NULL（XYCLoan 未赋值），按同租户自增 id 锚定时间窗
+  primary_time_fallback_by_id: true
   entity_key: user_id
   shadow_is_new_values: [1]
   order_is_usernew: 1

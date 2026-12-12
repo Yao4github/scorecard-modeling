@@ -297,11 +297,18 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
             and int(profile.is_new) == 1
             and routing_scene != "ng_pre_fraud"
         )
+    # 兼容外部老模型历史上未落库 rcp_risk_score.model（值为 NULL 或空串）且历史上仅单一主模型的卡种（如 UG 首贷 ug_momo_v1）
+    primary_model_allow_null = bool(mon_cfg.get("primary_model_allow_null", False))
+    # 兼容外部老模型写入 rcp_risk_score 时未填充 create_time（为 NULL）的场景，按同租户自增 id 锚定时间窗
+    primary_time_fallback_by_id = bool(mon_cfg.get("primary_time_fallback_by_id", False))
+
     return {
         "tenant_ids": tenant_ids,
         "shadow_is_new_values": shadow_is_new_values,
         "order_is_usernew": order_is_usernew,
         "primary_model": primary_model,
+        "primary_model_allow_null": primary_model_allow_null,
+        "primary_time_fallback_by_id": primary_time_fallback_by_id,
         "entity_key": entity_key,
         "enable_ng_crc_replay": enable_ng_crc_replay,
     }
@@ -315,6 +322,38 @@ def _build_in_clause(prefix: str, values: list[int], params: dict[str, Any]) -> 
         params[key] = int(val)
         placeholders.append(f"%({key})s")
     return ", ".join(placeholders)
+
+
+def _resolve_primary_anchor_id(
+    cur: Any,
+    primary_table: str,
+    tid_in: str,
+    params: dict[str, Any],
+    time_param_key: str,
+    tag: str,
+) -> int | None:
+    """按有时间记录的最小自增 id 锚定主表时间窗口边界，用于召回 `create_time IS NULL` 记录。
+
+    Step 1: 优先在同租户集合 `tenant_id IN (...)` 内查询 `MIN(id)`，保证业务时区一致；
+    Step 2: 若极窄窗口内目标租户暂无带时间记录，则回退全表 `MIN(id)` 兜底；
+    Step 3: 若全表仍无满足时间的记录，返回 None（调用方据此禁止放行全部历史 NULL 行）。
+    """
+    scoped_sql = (
+        f"SELECT MIN(id) AS min_id FROM {primary_table} "
+        f"WHERE tenant_id IN ({tid_in}) AND create_time >= %({time_param_key})s"
+    )
+    rows = _execute_ro(cur, scoped_sql, params, f"{tag}_scoped")
+    min_id = rows[0].get("min_id") if rows else None
+    if min_id is not None:
+        return int(min_id)
+
+    fallback_sql = (
+        f"SELECT MIN(id) AS min_id FROM {primary_table} "
+        f"WHERE create_time >= %({time_param_key})s"
+    )
+    fb_rows = _execute_ro(cur, fallback_sql, params, f"{tag}_fallback")
+    fb_min_id = fb_rows[0].get("min_id") if fb_rows else None
+    return int(fb_min_id) if fb_min_id is not None else None
 
 
 def fetch_shadow_daily_bundle(
@@ -343,6 +382,8 @@ def fetch_shadow_daily_bundle(
     tenant_ids: list[int] = scope["tenant_ids"]
     shadow_is_new_values: list[int] = scope["shadow_is_new_values"]
     primary_model: str = scope["primary_model"]
+    primary_model_allow_null: bool = bool(scope["primary_model_allow_null"])
+    primary_time_fallback_by_id: bool = bool(scope["primary_time_fallback_by_id"])
     enable_ng_crc_replay: bool = bool(scope["enable_ng_crc_replay"])
 
     # 严格按数据库原生时间字符串构造过滤窗口，不擅自加减 UTC+8 偏移
@@ -371,11 +412,11 @@ def fetch_shadow_daily_bundle(
         f"ORDER BY create_time ASC, id ASC"
     )
     has_primary_model = bool(primary_model and primary_model.lower() != "none")
-    primary_sql = (
-        f"SELECT id, tenant_id, user_id, bvn_no, is_new, model, total_score, risk_probability, create_time "
-        f"FROM {primary_table} "
-        f"WHERE tenant_id IN ({tid_in}) AND is_new IN ({is_new_in}) "
-        f"AND model = %(primary_model)s AND create_time >= %(since)s{until_clause}"
+    # 默认严格按 model = %(primary_model)s 过滤；仅当显式开启 primary_model_allow_null 时兼容 NULL/空串历史落库
+    primary_model_clause = (
+        "(model = %(primary_model)s OR model IS NULL OR model = '')"
+        if primary_model_allow_null
+        else "model = %(primary_model)s"
     )
     # rcp_product_credit 线上授信额度列名为 credit_limit，映射为 credit_amount 供下游兼容校验
     credit_sql = (
@@ -389,7 +430,52 @@ def fetch_shadow_daily_bundle(
     try:
         with db_conn.cursor() as cur:
             shadow_rows = _execute_ro(cur, shadow_sql, base_params, "shadow_log")
-            primary_rows = _execute_ro(cur, primary_sql, base_params, "primary_score") if has_primary_model else []
+
+            if has_primary_model:
+                if primary_time_fallback_by_id:
+                    anchor_min_id = _resolve_primary_anchor_id(
+                        cur, primary_table, tid_in, base_params, "since", "primary_anchor_min_id"
+                    )
+                    anchor_max_id = (
+                        _resolve_primary_anchor_id(
+                            cur, primary_table, tid_in, base_params, "until", "primary_anchor_max_id"
+                        )
+                        if until
+                        else None
+                    )
+                    if anchor_min_id is not None:
+                        base_params["anchor_min_id"] = anchor_min_id
+                        if until and anchor_max_id is not None:
+                            base_params["anchor_max_id"] = anchor_max_id
+                            primary_time_clause = (
+                                "((create_time >= %(since)s AND create_time < %(until)s) "
+                                "OR (create_time IS NULL AND id >= %(anchor_min_id)s AND id < %(anchor_max_id)s))"
+                            )
+                        elif until:
+                            primary_time_clause = (
+                                "((create_time >= %(since)s AND create_time < %(until)s) "
+                                "OR (create_time IS NULL AND id >= %(anchor_min_id)s))"
+                            )
+                        else:
+                            primary_time_clause = (
+                                "(create_time >= %(since)s OR (create_time IS NULL AND id >= %(anchor_min_id)s))"
+                            )
+                    else:
+                        # 锚点为空说明窗口起点之后全表无有时间记录，严禁放行全部历史 NULL 行
+                        primary_time_clause = f"create_time >= %(since)s{until_clause}"
+                else:
+                    primary_time_clause = f"create_time >= %(since)s{until_clause}"
+
+                primary_sql = (
+                    f"SELECT id, tenant_id, user_id, bvn_no, is_new, model, total_score, risk_probability, create_time "
+                    f"FROM {primary_table} "
+                    f"WHERE tenant_id IN ({tid_in}) AND is_new IN ({is_new_in}) "
+                    f"AND {primary_model_clause} AND {primary_time_clause}"
+                )
+                primary_rows = _execute_ro(cur, primary_sql, base_params, "primary_score")
+            else:
+                primary_rows = []
+
             credit_rows = _execute_ro(cur, credit_sql, base_params, "product_credit")
 
             shadow_df = pd.DataFrame(shadow_rows)
