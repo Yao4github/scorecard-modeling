@@ -1,0 +1,186 @@
+recipe_id: ug_b_order_v2
+country: UG
+tenant_ids:
+- 89
+- 90
+- 91
+anchor_type: order_approval
+description: Uganda Tenants 89/90/91 Reloan Order-Approval B-Card V2 Clean Recipe
+  (replaces hist_early_repay_cnt with hist_settled_cnt to preserve Tier 7+ granularity,
+  adds T_order incremental ratios apply_amt_to_hist_max_ratio, apply_is_full_utilization,
+  log_hours_since_last_settle, apply_amt_to_mom_deposit_6m_ratio, cd_overdue_at_anchor_cnt,
+  repay_73_ratio, repay_avg_attempts_per_settled, plus ug_gsm_nrd / ug_mom_deposit_amt_6m;
+  all features psi<=0.064, cov_span<=0.06, anti-Simpson vetted, zero rollout-switch domains).
+numeric_features:
+- name: hist_settled_cnt
+  cn_name: 截至提单累计已结清笔数
+  lineage: order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.65759
+  psi_early_recent: 0.02802
+  within_tier_rho: -0.0807
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: apply_amt_to_hist_max_ratio
+  cn_name: 当笔申请占历史最高借款比
+  lineage: order_apply.loan_amount
+  coverage: 1.0
+  iv_dev: 0.3453
+  psi_early_recent: 0.05241
+  within_tier_rho: 0.1261
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: ug_mom_p2p_send_amt_6m
+  cn_name: 6月内P2P转出金额
+  lineage: radar_dt_phill_customer_202411.mom_p2p_send_amt_6m
+  coverage: 0.874
+  iv_dev: 0.29925
+  psi_early_recent: 0.01344
+  within_tier_rho: -0.1156
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ug_mom_deposit_amt_6m
+  cn_name: 6月内MoMo钱包存入金额
+  lineage: radar_dt_phill_customer_202411.mom_deposit_amt_6m
+  coverage: 0.874
+  iv_dev: 0.27432
+  psi_early_recent: 0.01087
+  within_tier_rho: -0.1017
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ug_gsm_nrd
+  cn_name: GSM入网日期(YYYYMMDD)
+  lineage: radar_dt_phill_customer_202411.gsm_nrd
+  coverage: 0.87
+  iv_dev: 0.18726
+  psi_early_recent: 0.00533
+  within_tier_rho: 0.0919
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: user_age_years
+  cn_name: 用户年龄(岁)
+  lineage: user_info.birthday, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.18535
+  psi_early_recent: 0.00887
+  within_tier_rho: -0.0945
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: user_reg_tenure_days
+  cn_name: 用户注册至提单锚点天数
+  lineage: user_info.create_time, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.44286
+  psi_early_recent: 0.06313
+  within_tier_rho: -0.0757
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: prev_hold_days
+  cn_name: 最近结清订单实际用款天数
+  lineage: order_apply.loan_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.08481
+  psi_early_recent: 0.01853
+  within_tier_rho: 0.1144
+  risk_direction: '+'
+  monotone_constraint: 0
+- name: hist_avg_reborrow_interval_hours
+  cn_name: 历史相邻复借平均间隔(小时)
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 0.7617
+  iv_dev: 0.44616
+  psi_early_recent: 0.0366
+  within_tier_rho: -0.0746
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: log_hours_since_last_settle
+  cn_name: 距上次结清间隔对数log1p
+  lineage: order_apply.create_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.07334
+  psi_early_recent: 0.01395
+  within_tier_rho: -0.0812
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_recent3_avg_overdue_days
+  cn_name: 近3笔结清平均逾期天数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.01801
+  psi_early_recent: 0.00483
+  within_tier_rho: 0.0793
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: hist_overdue_trend_last_minus_prev
+  cn_name: 最近两笔逾期天数恶化差值
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 0.7617
+  iv_dev: 0.34922
+  psi_early_recent: 0.00363
+  within_tier_rho: 0.0419
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: prev_overdue_hours
+  cn_name: 最近结清订单精确逾期小时数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.0875
+  psi_early_recent: 0.00481
+  within_tier_rho: 0.1104
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: prev_amt_surge_vs_avg
+  cn_name: 最近结清本金相对历史均值增幅比
+  lineage: order_apply.loan_amount
+  coverage: 1.0
+  iv_dev: 0.18113
+  psi_early_recent: 0.059
+  within_tier_rho: 0.0593
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: apply_is_full_utilization
+  cn_name: 当笔是否满额借款(>=99.9%)
+  lineage: order_apply.loan_amount, rcp_product_credit.credit_limit
+  coverage: 0.9999
+  iv_dev: 0.15204
+  psi_early_recent: 0.0
+  within_tier_rho: 0.0661
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: apply_amt_to_mom_deposit_6m_ratio
+  cn_name: 当笔申请占MoMo月均存入比
+  lineage: order_apply.loan_amount, radar_dt_phill_customer_202411.mom_deposit_amt_6m
+  coverage: 0.6787
+  iv_dev: 0.10573
+  psi_early_recent: 0.01243
+  within_tier_rho: 0.1131
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: cd_overdue_at_anchor_cnt
+  cn_name: 提单时刻他平台在贷逾期笔数
+  lineage: order_apply.first_must_refund_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.01608
+  psi_early_recent: 0.0
+  within_tier_rho: 0.0528
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: repay_73_ratio
+  cn_name: 历史明确失败(73)占比
+  lineage: order_repay.status
+  coverage: 1.0
+  iv_dev: 0.13022
+  psi_early_recent: 0.02329
+  within_tier_rho: 0.0549
+  risk_direction: '+'
+  monotone_constraint: 1
+- name: repay_avg_attempts_per_settled
+  cn_name: 历史单均还款尝试次数
+  lineage: order_repay.id, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.12422
+  psi_early_recent: 0.01424
+  within_tier_rho: 0.0372
+  risk_direction: '+'
+  monotone_constraint: 1
+woe_categorical_features: []

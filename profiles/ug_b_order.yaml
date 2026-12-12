@@ -1,0 +1,260 @@
+card_id: ug_b_order
+description: "Uganda Tenants 89/90/91 Reloan Order-Approval B-Card v1.0 (is_usernew=2, anchor=order_approval T_order, >=2025-12-01, DPD>=15, zero NG tables)"
+country: UG
+currency: UGX
+anchor_type: order_approval
+routing_scene: ug_t89_90_91_order_b
+natural_person_col: order_apply.id_card
+tenant_ids:
+  - 89
+  - 90
+  - 91
+is_new: 0
+database: uganda_db
+
+champion:
+  version: b_ug_modelv1
+  meta_path: ../scorecard-ng/app/algorithm/b_ug_modelv1/model_meta.json
+  target_polarity: bad_is_1
+
+candidate:
+  target_polarity: bad_is_1
+  transforms_module: features/ug_b_order_transforms.py
+  registry_path: features/ug_b_order_feature_registry.json
+  recipe_path: features/recipes/ug_b_order_v2_1.yaml
+  pit_sql_path: data/pit_sql/ug_b_order/spine.sql
+  default_dataset_path: tmp/datasets/prod/ug_b_order/modeling_table.parquet
+  default_multidomain_dir: tmp/datasets/prod/ug_b_order
+  enriched_catalog_path: profiles/catalog_ug_a_prod_enriched.json
+
+schema_contract:
+  order_id_col: order_apply.id
+  entity_id_col: order_apply.id_card
+  anchor_time_col: order_apply.create_time
+  due_date_col: order_apply.first_must_refund_time
+  overdue_days_col: order_apply.overdue_days
+  label_col: label_bad
+  dpd_threshold: 15
+  maturity_buffer_days: 15
+
+allowed_tables:
+  - order_apply
+  - order_extra
+  - order_repay
+  - rcp_product_credit
+  - user_info
+  - user_extra
+  - user_wallet_account
+  - radar_dt_phill_customer_202411
+  - netease_device_risk_check_result
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - user_liveness_log
+  - face_compare_record
+  - user_install_attribution
+
+anchor_forbidden_tables:
+  - user_mono_account
+  - user_bank_statement_transaction
+  - device_risk_record
+  - device_risk_detail
+  - device_app_feature
+
+forbidden_tables:
+  - radar_bvn_info_v2
+  - user_bvn_bank_check
+  - user_bvn_modify_info
+  - rcp_crc_risk_control_features
+  - rcp_crc_report
+  - rcp_fcr_credit_report
+  - rcp_fcr_credit_account_summary
+  - rcp_fcr_guarantor_count
+  - user_features
+  - user_phone_device
+  - risk_all_result_kyc
+
+# 吸收 @rule-auditor 对 XYCLoan 覆写列审计（49 项黑名单，严禁当笔贷后/机人审覆写列及废弃列入模）
+forbidden_feature_columns:
+  - order_apply.history_repay_count
+  - order_apply.is_first
+  - order_apply.status
+  - order_apply.overdue_days
+  - order_apply.overdue_interest
+  - order_apply.overdue_service_fee
+  - order_apply.refund_amount
+  - order_apply.coupon_amount
+  - order_apply.reduce_amount
+  - order_apply.sign_amount
+  - order_apply.growth_coupon_flow_id_for_repay
+  - order_apply.repay_interest_discount
+  - order_apply.repay_service_fee_discount
+  - order_apply.repay_overdue_service_fee_discount
+  - order_apply.repay_penalty_discount
+  - order_apply.extension_amount
+  - order_apply.extension_time
+  - order_apply.reject_time
+  - order_apply.machine_review_time
+  - order_apply.personnel_review_time
+  - order_apply.head_photo_path
+  - order_apply.third_photo_path
+  - order_apply.liveness_result
+  - order_apply.liveness_score
+  - order_apply.fr_result
+  - order_apply.fr_similarity
+  - order_apply.loan_type
+  - order_apply.update_time
+  - order_extra.approve_dispatch_status
+  - order_extra.approve_id
+  - order_extra.approve_name
+  - order_extra.approve_dispatch_time
+  - order_extra.machine_check_status
+  - order_extra.delayed_payment
+  - order_extra.last_lending_id
+  - order_extra.contract_path
+  - order_extra.update_time
+  - user_info.score
+  - user_info.is_scored
+  - user_info.modify_count
+  - user_info.selfie_status
+  - user_info.pic_status
+  - user_info.nin_review_status
+  - user_info.work_review_status
+  - user_info.edu_review_status
+  - user_extra.last_login_device
+  - user_extra.last_login_device_token
+  - user_extra.last_login_wifi_address
+  - user_extra.last_login_ip
+
+pit_rules:
+  detail_tables:
+    - order_extra
+    - order_repay
+    - rcp_product_credit
+    - user_wallet_account
+    - radar_dt_phill_customer_202411
+    - netease_device_risk_check_result
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - user_liveness_log
+    - face_compare_record
+    - user_install_attribution
+  device_tables:
+    - netease_device_risk_check_result
+  anchor_forbidden_columns: []
+  forbidden_string_literals_with_device_risk:
+    - ORDER_SUCCESS
+
+domains:
+  spine:
+    sql_path: data/pit_sql/ug_b_order/spine.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "UG Tenants 89/90/91 mature DPD>=15 reloan order-approval spine (>=2025-12-01)"
+  eval_labels:
+    sql_path: data/pit_sql/ug_b_order/domain_eval_labels.sql
+    tier: Analysis-Only
+    join_key: order_id
+    granularity: one_to_one
+    allow_post_loan_attribution: true
+    description: "Evaluation-only FPD1/FPD7/FPD15/FPD30 & order outcome metadata (NEVER enter features)"
+  reloan_history:
+    sql_path: data/pit_sql/ug_b_order/domain_reloan_history.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "In-tenant prior applies & loaned orders strictly created < T_order (unloaned included)"
+  repay_behavior:
+    sql_path: data/pit_sql/ug_b_order/domain_repay_behavior.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "In-tenant order_repay attempts & settlement channels < T_order"
+  credit_trajectory:
+    sql_path: data/pit_sql/ug_b_order/domain_credit_trajectory.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "rcp_product_credit credit limit & pricing trajectory <= T_order"
+  order_context:
+    sql_path: data/pit_sql/ug_b_order/domain_order_context.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Current & previous order_extra immutable submission environment (IP/WiFi/DeviceToken/App)"
+  device_netease:
+    sql_path: data/pit_sql/ug_b_order/domain_device_netease.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NetEase device snapshot + device swap & app reinstall logs <= T_order"
+  order_liveness:
+    sql_path: data/pit_sql/ug_b_order/domain_order_liveness.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Pre-order user_liveness_log & face_compare_record strictly <= T_order"
+  co_debt:
+    sql_path: data/pit_sql/ug_b_order/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Cross-tenant NIN (order_apply.id_card) co-debt orders < T_order"
+  profile_static:
+    sql_path: data/pit_sql/ug_b_order/domain_profile_static.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Static user_info, immutable user_extra registration & install attribution <= T_order"
+  ug_wallet:
+    sql_path: data/pit_sql/ug_b_order/domain_ug_wallet.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "UG mobile wallet & GSM panel (radar_dt_phill_customer_202411 + user_wallet_account <= T_order)"
+
+cv_protocol:
+  n_time_folds: 3
+  meta_val_ratio: 0.10
+  oot_ratio: 0.15
+  enforce_entity_isolation: false
+  min_positive_folds: 2
+  delta_ks_threshold: 0.003
+  delta_auc_threshold: 0.001
+  max_single_fold_drop: 0.005
+
+quality_gates:
+  max_missing_rate: 0.95
+  max_abs_corr: 0.95
+  warn_psi: 0.15
+  max_psi: 0.25
+  min_iv: 0.02
+
+score_scaling:
+  method: PDO_Formula
+  base_score: 600
+  pdo: 50
+  score_min: 300
+  score_max: 850
+  cutoffs: [0.15, 0.20, 0.25, 0.32, 0.40]
+
+stop_conditions:
+  max_feature_rounds: 25
+  max_model_rounds: 15
+  patience: 5
+  same_error_limit: 3
+  max_candidates_per_round: 3
+
+monitor:
+  shadow_log_table: rcp_risk_score_shadow_log
+  primary_score_table: rcp_risk_score
+  credit_result_table: rcp_product_credit
+  order_table: order_apply
+  monitor_tenant_ids: [85, 89, 90, 91]
+  online_primary_model: b_ug_modelv1
+  entity_key: user_id
+  shadow_is_new_values: [0, 2]
+  order_is_usernew: 2
+  rollout_env_prefix: UG_B_ORDER
+  rollout_salt: ug_b_order_salt_2026
+  default_challenger_version: ug_t89_90_91_b_order_v1.0.0
