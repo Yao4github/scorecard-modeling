@@ -130,3 +130,13 @@
   - 凡 `order_approval` 提单特征建模前必须核查 `XYCLoan` 还款更新代码，将 `order_apply.coupon_amount` 列入 `forbidden_feature_columns`；
   - `features/*_transforms.py` 对非 Spine 必填的辅助列与衍生标志位一律加 `col in df.columns` 判空/派生回退，确保既能兼容高速 `tmp/` 抽数缓存，也能无报错直跑 `data/pit_sql/<card>/` 原生 SQL；
   - 特征筛选脚本对 `nunique <= 10` 的低基数数值特征一律跳过 `pd.qcut`，直接按离散原生取值计算分箱 IV。
+
+## 17. BVN 双渠道列漂移、缓存残留禁列与「规则 + 评分卡」联合挖掘反模式
+- **反模式表现**：
+  1. **将渠道切换写列差异误判为上游断流**：NG BVN 老渠道 `EASE_ID`（`EaseIdHandler`）双写 `radar_bvn_info_v2.mobile` 与 `phone_number/phone_number2`，而新渠道 `YOU_VERIFY`（`YouverifyHandler`）仅写 `radar_bvn_info_v2.mobile`；离线 SQL 若仅抽 `phone_number` 会在切量后暴跌至 `< 2%` 并误杀有效特征/规则（实际 `radar_bvn_info_v2.mobile` 与 `user_info.bvn_phone` 稳定 `99.6%`）；线上若漏查覆盖 `81%+` 的 `radar_bvn_info_v2.middle_name` 会导致姓名 Jaccard 规则彻底失配；
+  2. **`user_info` 职业/支出复贷回填泄漏与缓存 Parquet 残留禁列**：`user_info.employment_type / monthly_expenses / industry / years_of_employment` 存在首贷结清后复贷原地回填泄漏（严格 PIT 的 `user_loan_info.*` 仅覆个位数，而 `user_info.*` 任意取值 FPD15 异常低至 `~21%`）；历史落盘的 `domain_device_legacy.parquet` 仍物理残留 30 个 `user_phone_device.*`（`upd_*`）禁列，直读 Parquet 会绕过 SQL Gate 1；
+  3. **未做 Swap-Set 边际评估与 OOT 裁决直接全集叠加规则**：Dev 盲筛全集（11 拒 + 7 捞）直接叠加在 OOT 反致坏账恶化 `+39.7 ~ +56.3 bps`；硬拒与捞回冲突单实测 OOT FPD15 达 `66.7%`；未审计上游现役规则排序（如 `rule_set_id = 40` `sort 101~131` 排在付费 CRC 之后）易重复挖掘或低估全量进件触发率。
+- **硬规矩**：
+  - 凡 NG 离线 PIT SQL 与特征契约读取 BVN 官方手机号，一律使用 `COALESCE(NULLIF(radar_bvn_info_v2.mobile, ''), radar_bvn_info_v2.phone_number) AS bvn_radar_phone`（或等价读取 `user_info.bvn_phone`），排查覆盖骤降时优先核对 `XYCLoan` 新老渠道 Handler 落库代码；
+  - 严禁读取 `user_info.employment_type / monthly_expenses / industry / years_of_employment` 作为首贷特征；读取历史缓存 Parquet 时必须强制按表/列白名单剔除 `upd_*` 等禁用残留列；
+  - 规则挖掘必须遵循 **“先审计 `XYCLoan` 现役规则去重 → Dev 算叠加现役评分卡的 Swap-Set 边际净增量 → 通过/捞回规则逐列缺失注入 Fail-Closed 单测 + 严禁绕过硬拒 → Locked OOT 一次性裁决”** 闭环。
