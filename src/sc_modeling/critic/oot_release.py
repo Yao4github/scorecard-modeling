@@ -55,6 +55,61 @@ def _resolve_release_feature_matrix(
     return work_df[features].apply(pd.to_numeric, errors="coerce").astype("float64")
 
 
+def _evaluate_optional_oot_rules(
+    base_oot_df: pd.DataFrame,
+    x_oot: pd.DataFrame,
+    y_oot: np.ndarray,
+    p_oot: np.ndarray,
+    profile: CardProfile,
+    rules_path: Path | None,
+    extra_oot_df: pd.DataFrame | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None, dict[str, Any] | None]:
+    """在同一次 Locked OOT 解封中执行可选规则书一次性验收，返回 `(rulebook_oot_dict, rule_parity_golden, rules_oot_summary)`。"""
+    if rules_path is None:
+        return None, None, None
+
+    from sc_modeling.rules import RuleBook, evaluate_rulebook_on_oot
+
+    resolved_rules = Path(rules_path).resolve()
+    rulebook = RuleBook.load(resolved_rules)
+
+    # Step 1: 合并原始 OOT 脊柱/域列与模型特征矩阵（不重名列全量保留，确保任意规则字段可命中）
+    parts: list[pd.DataFrame] = [base_oot_df.reset_index(drop=True)]
+    seen_cols = set(parts[0].columns)
+    if extra_oot_df is not None:
+        extra_reset = extra_oot_df.reset_index(drop=True)
+        extra_cols = [c for c in extra_reset.columns if c not in seen_cols]
+        if extra_cols:
+            parts.append(extra_reset[extra_cols])
+            seen_cols.update(extra_cols)
+    x_reset = x_oot.reset_index(drop=True)
+    x_extra_cols = [c for c in x_reset.columns if c not in seen_cols]
+    if x_extra_cols:
+        parts.append(x_reset[x_extra_cols])
+    oot_eval_df = pd.concat(parts, axis=1)
+
+    # Step 2: 在 Locked OOT 上一次性评估所有候选规则与联合漏斗，并构造规则金标准样本
+    oot_rules_res = evaluate_rulebook_on_oot(oot_eval_df, y_oot, p_oot, rulebook, profile)
+    rb_oot_obj = oot_rules_res.get("rulebook_oot")
+    rulebook_oot_dict = rb_oot_obj.to_dict() if hasattr(rb_oot_obj, "to_dict") else rb_oot_obj
+    rule_parity_golden = oot_rules_res.get("rule_parity_golden")
+
+    # Step 3: 组装可 JSON 序列化摘要写入 release_report.json（优先复用 evaluate_rulebook_on_oot 精简摘要，避免重复嵌套与冗余对象）
+    raw_summary = oot_rules_res.get("rules_oot_summary")
+    if isinstance(raw_summary, dict):
+        rules_oot_summary: dict[str, Any] = dict(raw_summary)
+    else:
+        rules_oot_summary = {
+            k: (v.to_dict() if hasattr(v, "to_dict") else v)
+            for k, v in oot_rules_res.items()
+            if k not in ("rule_parity_golden", "rulebook_oot", "rulebook_oot_obj", "rules_oot_summary")
+        }
+    rules_oot_summary["rules_path"] = str(resolved_rules)
+    if isinstance(rulebook_oot_dict, dict):
+        rules_oot_summary["exported_rule_count"] = len(rulebook_oot_dict.get("rules", []))
+    return rulebook_oot_dict, rule_parity_golden, rules_oot_summary
+
+
 def release_on_locked_oot(
     df: pd.DataFrame,
     profile: CardProfile,
@@ -63,8 +118,9 @@ def release_on_locked_oot(
     publish_dir: Path | None = None,
     enforce_trace_gate: bool = True,
     trace_path: Path | None = None,
+    rules_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Unlock Locked OOT once, evaluate Challenger vs Champion, verify parity, and export bundle."""
+    """Unlock Locked OOT once, evaluate Challenger vs Champion (and optional RuleBook), verify parity, and export bundle."""
     # 解封 OOT 与校验 Trace 之前先强制核验新模型版本命名规范，杜绝非法版本名流出
     naming_gate = validate_model_version_name(version=version, profile=profile)
     if not naming_gate["passed"]:
@@ -189,6 +245,16 @@ def release_on_locked_oot(
         encoding="utf-8",
     )
 
+    # 可选在同一次 Locked OOT 解封中执行规则书一次性验收与联合漏斗评估
+    rulebook_oot_dict, rule_parity_golden, rules_oot_summary = _evaluate_optional_oot_rules(
+        base_oot_df=oot_df,
+        x_oot=x_oot,
+        y_oot=y_oot,
+        p_oot=p_oot,
+        profile=profile,
+        rules_path=rules_path,
+    )
+
     bundle_info = export_production_bundle(
         release_dir=release_dir,
         profile=profile,
@@ -199,8 +265,12 @@ def release_on_locked_oot(
         feature_domain=meta.get("feature_domain"),
         canary_ratio=20,
         publish_dir=publish_dir,
+        rulebook_oot=rulebook_oot_dict,
+        rule_parity_golden=rule_parity_golden,
     )
     report.update(bundle_info)
+    if rules_oot_summary is not None:
+        report["rules_oot_summary"] = rules_oot_summary
     report["parity_passed"] = bool(parity.passed and bundle_info["online_transforms_parity"]["passed"])
 
     # 自动冻结并导出 monitor_baseline.json 供后续 T+1 / Vintage 监控同口径对比
@@ -223,7 +293,7 @@ def release_on_locked_oot(
     report["monitor_baseline_path"] = baseline_res["baseline_path"]
 
     (release_dir / "release_report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2),
+        json.dumps(report, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
 
@@ -231,6 +301,9 @@ def release_on_locked_oot(
         publish_dir.mkdir(parents=True, exist_ok=True)
         for fname in ("model_meta.json", "parity_golden.json", "release_report.json", "monitor_baseline.json"):
             shutil.copy2(release_dir / fname, publish_dir / fname)
+        for opt_fname in ("rulebook_oot.json", "rule_parity_golden.json"):
+            if (release_dir / opt_fname).exists():
+                shutil.copy2(release_dir / opt_fname, publish_dir / opt_fname)
 
     return report
 
@@ -245,8 +318,9 @@ def release_multidomain_on_locked_oot(
     publish_dir: Path | None = None,
     enforce_trace_gate: bool = True,
     trace_path: Path | None = None,
+    rules_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Unlock Locked OOT once for multi-domain auto-fe models and export full production bundle."""
+    """Unlock Locked OOT once for multi-domain auto-fe models (and optional RuleBook) and export full production bundle."""
     # 解封 OOT 与校验 Trace 之前先强制核验新模型版本命名规范，杜绝非法版本名流出
     naming_gate = validate_model_version_name(version=version, profile=profile)
     if not naming_gate["passed"]:
@@ -518,6 +592,22 @@ def release_multidomain_on_locked_oot(
         encoding="utf-8",
     )
 
+    # 可选在同一次 Locked OOT 解封中执行规则书一次性验收与联合漏斗评估
+    extra_oot_frame = (
+        merged_df.loc[oot_spine["order_id"].to_numpy()].reset_index(drop=True)
+        if not uses_loop_transforms
+        else None
+    )
+    rulebook_oot_dict, rule_parity_golden, rules_oot_summary = _evaluate_optional_oot_rules(
+        base_oot_df=oot_spine,
+        x_oot=x_oot,
+        y_oot=y_oot,
+        p_oot=p_oot,
+        profile=profile,
+        rules_path=rules_path,
+        extra_oot_df=extra_oot_frame,
+    )
+
     domain_map = meta.get("feature_domain") or recipe_meta.get("feature_domain")
     bundle_info = export_production_bundle(
         release_dir=release_dir,
@@ -529,6 +619,8 @@ def release_multidomain_on_locked_oot(
         feature_domain=domain_map,
         canary_ratio=canary_ratio,
         publish_dir=publish_dir,
+        rulebook_oot=rulebook_oot_dict,
+        rule_parity_golden=rule_parity_golden,
     )
 
     # 自动冻结并导出 monitor_baseline.json 供后续 T+1 / Vintage 监控同口径对比
@@ -573,13 +665,18 @@ def release_multidomain_on_locked_oot(
         "monitor_baseline_path": baseline_res["baseline_path"],
         **bundle_info,
     }
+    if rules_oot_summary is not None:
+        report["rules_oot_summary"] = rules_oot_summary
     (release_dir / "release_report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2),
+        json.dumps(report, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
     if publish_dir is not None:
         publish_dir.mkdir(parents=True, exist_ok=True)
         for fname in ("model_meta.json", "parity_golden.json", "release_report.json", "monitor_baseline.json"):
             shutil.copy2(release_dir / fname, publish_dir / fname)
+        for opt_fname in ("rulebook_oot.json", "rule_parity_golden.json"):
+            if (release_dir / opt_fname).exists():
+                shutil.copy2(release_dir / opt_fname, publish_dir / opt_fname)
 
     return report

@@ -800,8 +800,10 @@ def export_production_bundle(
     feature_domain: dict[str, str] | None = None,
     canary_ratio: int = 20,
     publish_dir: Path | None = None,
+    rulebook_oot: dict[str, Any] | None = None,
+    rule_parity_golden: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Write homologous transforms, SQL contract, optional NG Mono DDL, canary patch & lineage delta."""
+    """写出同源在线变换、SQL 契约、可选 NG Mono DDL、灰度补丁、血缘增量及可选 OOT 规则书产物。"""
     release_dir.mkdir(parents=True, exist_ok=True)
     resolved = _infer_feature_domain(feature_names, feature_domain, profile)
     meta_payload = json.loads(Path(meta_path).read_text(encoding="utf-8")) if Path(meta_path).exists() else {}
@@ -873,7 +875,7 @@ def export_production_bundle(
         profile=profile,
     )
 
-    artifacts = {
+    artifacts: dict[str, str | None] = {
         "online_transforms": str(transforms_path),
         "online_sql_contract_json": str(sql_json_path),
         "online_sql_contract_md": str(sql_md_path),
@@ -881,6 +883,26 @@ def export_production_bundle(
         "lineage_delta": str(lineage_path),
         "mono_snapshot_ddl": str(ddl_path) if ddl_path else None,
     }
+
+    # 可选导出声明式 OOT 规则书与规则 Parity 金标准样本（不传时 100% 保持原产物结构）
+    rulebook_oot_path: Path | None = None
+    rule_parity_golden_path: Path | None = None
+    if rulebook_oot is not None:
+        rb_payload = rulebook_oot.to_dict() if hasattr(rulebook_oot, "to_dict") else rulebook_oot
+        rulebook_oot_path = release_dir / "rulebook_oot.json"
+        rulebook_oot_path.write_text(
+            json.dumps(rb_payload, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        artifacts["rulebook_oot"] = str(rulebook_oot_path)
+
+    if rule_parity_golden is not None:
+        rule_parity_golden_path = release_dir / "rule_parity_golden.json"
+        rule_parity_golden_path.write_text(
+            json.dumps(rule_parity_golden, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        artifacts["rule_parity_golden"] = str(rule_parity_golden_path)
 
     if publish_dir is not None:
         publish_dir.mkdir(parents=True, exist_ok=True)
@@ -892,13 +914,22 @@ def export_production_bundle(
             lineage_path,
         ):
             shutil.copy2(src, publish_dir / src.name)
+        if rulebook_oot_path is not None:
+            shutil.copy2(rulebook_oot_path, publish_dir / rulebook_oot_path.name)
+        if rule_parity_golden_path is not None:
+            shutil.copy2(rule_parity_golden_path, publish_dir / rule_parity_golden_path.name)
         if ddl_path is not None:
             pub_ddl_dir = publish_dir / "ddl"
             pub_ddl_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ddl_path, pub_ddl_dir / ddl_path.name)
 
-    return {
+    result: dict[str, Any] = {
         "bundle_artifacts": artifacts,
         "online_transforms_parity": transforms_parity,
         "canary_verification": canary_patch["hash_distribution_verification"],
     }
+    if rulebook_oot_path is not None:
+        result["rulebook_oot_path"] = str(rulebook_oot_path)
+    if rule_parity_golden_path is not None:
+        result["rule_parity_golden_path"] = str(rule_parity_golden_path)
+    return result

@@ -196,6 +196,28 @@ class CardProfile:
         """返回卡片监控配置块（含表路由、T+1 巡检与 Vintage 放量阈值）。"""
         return dict(self.raw.get("monitor", {}))
 
+    @property
+    def rule_mining_config(self) -> dict[str, Any]:
+        """返回规则挖掘、覆盖率断崖审计与 Locked OOT 验收默认阈值（支持 Profile YAML `rule_mining:` 覆盖）。"""
+        defaults: dict[str, Any] = {
+            "reject_min_lift": 1.35,
+            "rescue_max_lift": 0.78,
+            "min_dev_hits": 40,
+            "min_hit_rate": 0.005,
+            "max_hit_rate": 0.08,
+            "max_conditions_per_rule": 3,
+            "max_jaccard_overlap": 0.60,
+            "max_monthly_coverage_drop": 0.30,
+            "enable_white_fast_pass": False,
+            "oot_min_hits": 8,
+            "oot_reject_min_lift": 1.20,
+            "oot_rescue_max_lift": 0.88,
+        }
+        override = self.raw.get("rule_mining")
+        if isinstance(override, dict):
+            defaults.update(override)
+        return defaults
+
 
 def load_profile(
     profile_name: str,

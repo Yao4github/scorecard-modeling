@@ -45,6 +45,9 @@
    - **全生命周期声明式特征自动提取 Loop（v0.5）**：基于 6 大时间安全原语（`event_window`、`funnel_transition`、`co_debt_graph`、`cross_verify`、`mono_tx_miner`、`ug_wallet_panel`）执行 YAML 配方，强制过 Country/Anchor 门禁、稀疏域双轨 `KEEP_CONDITIONAL`（如 NG Mono）及 TreeSHAP 后向剪枝与 Gate 5 线上一致性校验。
 6. `uv run sc-model model-loop --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--ablate-labels fpd15,fpd7,fpd1]`
    - **通用多模型族建模 Loop**：解耦特征变换模块，内置 Gate 2 数值+类别双扰动哨兵、Gate 3 跨期方向稳定性、5 模型族对比（`lgbm_gam` / `lgbm_depth2` / `lgbm_depth3` / `woe_lr` / `blend` + 单调约束）、多标签消融、PDO 600/50 校准与 Gate 5 一致性校验（实战防泄漏反模式见 `skills/anti_leakage_lessons.md`）。
+   - **新卡默认 Agent Loop 闭环**：新卡上线默认沿 `model-loop → rule-mine → critic-check → release-oot` 推进（对纯评分卡热修场景，`critic-check` 与 `release-oot` 的 `--rules-path` 保持可选不阻断）。
+7. `uv run sc-model rule-mine --profile <card> --meta-path <path> [--dataset-dir <dir>] [--mode both|reject|rescue] [--candidates-in <path>]`
+   - **Dev-Only 联合规则挖掘与护栏审计（Hard-Reject-First）**：物理剔除 Locked OOT（`oot_accessed: false`），基于现役/候选模型预测分执行拒绝/灰区捞回三轨挖掘与 `--candidates-in` 外部候选合并，内置黑名单防泄漏校验、**月度覆盖率断崖门禁（Coverage Cliff Gate）**、**Fail-Closed 缺失注入自检**与 Dev 联合漏斗评估，输出声明式 `rulebook_dev.json` 与 `rule_mine_report.json`。
 5. `uv run sc-model pit-lint --profile <card> [--domains all]`
    - **Gate 1（PIT SQL 静态 AST 校验）**：检查表白名单、禁用黑名单（含 `order_apply.history_repay_count` / `rcp_crc_risk_control_features.user_label` / `ORDER_SUCCESS`）、明细时间 `< order_apply.create_time` 约束。
 6. `uv run sc-model gate-check --profile <card> [--candidates f1,f2]`
@@ -53,14 +56,14 @@
    - **Gate 4（Time-CV Keep/Drop 裁判）**：复现现役 Champion 基线，在 3 折 Expanding Time-Split 上评估候选特征，输出 `KEEP` / `DROP` 并追加写入 `runs/experiment_ledger.jsonl`。
 9. `uv run sc-model diagnose --profile <card> [--dataset-dir <dir>] [--recipe <yaml>] [--run-id <id>]`
    - **Layer 3（多模态诊断绘图）**：生成 5 张诊断图（分月 KS/AUC、Top-20 贡献度、分箱单调性、PDO 校准曲线、Swap-Set 矩阵或无 Champion 降级 Lift/ROI 图）及 `diagnostics_summary.json` 供独立 Critic 审图。
-10. `uv run sc-model critic-check --profile <card> --meta-path <path> --run-id <id>`
-    - **Layer 3（独立 Critic 红旗门禁与审图包）**：执行 7 项确定性红旗检查与 Gate 5 Parity，导出 `critic_packet.json` 并按 `.agents/skills/scorecard-critic/SKILL.md` 移交独立只读子代理审图（未获 `APPROVE` 禁止解封 OOT）。
+10. `uv run sc-model critic-check --profile <card> --meta-path <path> --run-id <id> [--rules-path <rulebook_dev.json>]`
+    - **Layer 3（独立 Critic 红旗门禁与审图包）**：执行 7 项确定性红旗检查与 Gate 5 Parity，传入可选 `--rules-path` 时额外执行 3 项规则确定性审计（黑名单/覆盖率断崖、Fail-Closed 缺失安全、拒/捞冲突与联合漏斗非负收益）并写入 `rules_audit`，导出 `critic_packet.json` 后按 `.agents/skills/scorecard-critic/SKILL.md` 移交独立只读子代理审图（未获 `APPROVE` 禁止解封 OOT）。
 11. `uv run sc-model score-harness [--traps-only]`
     - **Layer 4（Harness 自身综合打分）**：运行 15 条防泄漏/极性/稳定性陷阱（`harness/score_harness.py`）+ 3 组 Macro E2E 基准任务 + CLI 轨迹纪律断言，输出 `tmp/harness_runs/harness_scorecard.json`。
 9. `uv run sc-model verify-parity --profile <card> [--meta-path <path>]`
    - **Gate 5（跨仓线上一致性门禁）**：直连 `../scorecard-ng/app/algorithm/risk_score_predictor.py` 的 `PurePythonTreePredictor`，验证 `max(|p_online - p_offline|) < 1e-6`、PDO 600/50 加法恒等式与高危降分极性方向。
-9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20] [--skip-trace-gate]`
-   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：解封前默认强制校验真实 `tmp/traces/<card_id>_trace.jsonl`（须有 `pit-lint` PASS、目标 `meta_path` 的最新 `critic-check` PASS 且开发期零 OOT 访问；紧急排查需显式传 `--skip-trace-gate`），随后评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`monitor_baseline.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
+9. `uv run sc-model release-oot --profile <card> [--dataset-dir <dir>] --version <new_ver> [--canary-ratio 20] [--rules-path <rulebook_dev.json>] [--skip-trace-gate]`
+   - **Stage 5（Locked OOT 一次性解封验收与 `scorecard-ng` 投产包导出，v1.0）**：解封前默认强制校验真实 `tmp/traces/<card_id>_trace.jsonl`（须有 `pit-lint` PASS、目标 `meta_path` 的最新 `critic-check` PASS 且开发期零 OOT 访问；紧急排查需显式传 `--skip-trace-gate`），随后评估物理隔离的 OOT 集，导出 `model_meta.json`、`parity_golden.json`、`release_report.json`、`monitor_baseline.json`、`online_transforms.py`、`online_sql_contract.{json,md}`、`canary_routing_patch.json`、`lineage_delta.md`（仅 NG Mono 额外附带 `ddl/user_mono_feature_snapshot.sql`；传入可选 `--rules-path` 时在同一次 OOT 解封中同步验收并导出声明式 `rulebook_oot.json`、`rule_parity_golden.json` 及 `release_report.json` 中的 `rules_oot_summary`），并校验导入版纯函数特征与 `PurePythonTreePredictor` 差异 `< 1e-6`。
 10. `uv run sc-model monitor-baseline --profile <card> --version <ver> [--dataset <file> | --dataset-dir <dir>]`
     - **Monitoring Loop 基线补建**：为已发布版本回填生成 `monitor_baseline.json`（固定 OOT 10 分箱边界、特征 CSI 基线与中文特征分基线，新版本在 `release-oot` 时自动导出）。
 11. `uv run sc-model monitor-daily --profile <card> --version <ver> --env <test|prod> [--since <dt>] [--window-days 7] [--parity-samples 100]`

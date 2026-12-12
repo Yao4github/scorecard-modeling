@@ -15,10 +15,14 @@ description: >-
 ## 1. 触发时机与前置门禁
 - 任何模型在调用 `uv run sc-model release-oot` 解封 Locked OOT 之前，**必须先运行**：
   ```bash
-  uv run sc-model critic-check --profile <card> --meta-path <model_meta.json> --run-id <run_id> [--dataset-dir <dir> | --dataset <file>] [--report-path <model_loop_report.json>]
+  uv run sc-model critic-check --profile <card> --meta-path <model_meta.json> --run-id <run_id> [--dataset-dir <dir> | --dataset <file>] [--report-path <model_loop_report.json>] [--rules-path <rulebook_dev.json>]
   ```
 - `critic-check` 默认强校验 `oos_eval_preds.parquet`（`evaluation_mode = out_of_sample_oof_mv`）；缺失并回退样本内评估时将直接触发 `BLOCK`。
-- 若 `critic_packet.json` 返回 `"verdict": "REJECT"`（`blocking_flags` 非空），**禁止拉起发版**：必须先根据阻塞项回到 Maker 修复特征/参数或重跑 `model-loop`。
+- 若同时传入可选 `--rules-path <rulebook_dev.json>`，`critic-check` 会额外执行 **3 项规则确定性检查**并将结果写入 `critic_packet.json` 的 `rules_audit` 字段：
+  1. `rule_leakage_and_cliff`：核查 `source_columns` 是否触碰禁表/禁字段及依赖特征相邻月非空覆盖率是否骤降超过阈值（默认 `> 30pp`，防范渠道切换导致的字段断崖），命中泄漏或断崖直接 `BLOCK`，存在轻微波动给 `WARN`；
+  2. `rule_fail_closed_safety`：对每条规则的每个依赖特征列执行全 `NaN` 缺失注入测试，非 `is_null` 条件若仍误触发则直接 `BLOCK`，显式依赖 `is_null` 谓词给 `WARN` 提示；
+  3. `rule_funnel_marginal_gain`：在 **Hard-Reject-First** 顺序下评估 Dev 联合漏斗（硬拒 → 灰区捞回/快通 → 评分卡）相对纯评分卡的边际收益与拒/捞冲突率，联合漏斗出现净负收益直接 `BLOCK`，高冲突率给 `WARN`。
+- 若 `critic_packet.json` 返回 `"verdict": "REJECT"`（`blocking_flags` 非空），**禁止拉起发版**：必须先根据阻塞项回到 Maker 修复特征/参数或规则后重跑 `model-loop` / `rule-mine` 与 `critic-check`。
 
 ---
 
@@ -35,6 +39,10 @@ description: >-
    - 图 3（`03_bin_monotonicity.png`）：核查横轴区间是否按数值真序严格升序、Top-6 物理量级是否合理（如小时/金额未数量级错位），及曲线形态是否与金融直觉和 `monotone_constraints`（含 `0` 非单调特征）一致；
    - 图 4（`04_pdo_calibration.png`）：核查 PDO 分数分布分离度及校准曲线对角线贴合度；
    - 图 5（`05_swap_set_matrix.png` 或 `05_decile_lift_roi.png`）：核查头部高危拦截组的坏账率 Lift 与剩余安全客群坏账降幅，并结合对应卡种单元经济（`data/analysis_sql/`）判断各 Cutoff 组是否跨越盈亏平衡坏账率。
+   - 规则审查要点（仅当 `critic_packet.json` 包含 `rules_audit` 时必查）：
+     - **覆盖率断崖核查**：确认所有规则依赖列在最近月份无断崖式缺失（避免如外部 KYC/BVN 渠道切换造成规则线上失效）；
+     - **Fail-Closed 缺失安全核查**：确认不存在依赖字段为空却误触发通过/捞回的漏洞，并谨慎复核所有 `is_null` 类拒绝规则的防误杀边界；
+     - **拒/捞冲突与联合漏斗非负收益**：确认硬拒优先级严格高于捞回/快通（Hard-Reject-First）、拒/捞冲突率处于可控区间，且联合漏斗在主流工作点（Pass 70%/75%/80%/85%）具备非负净收益，未绕过下游征信/核身防线。
 
 ---
 

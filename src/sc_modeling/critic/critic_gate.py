@@ -7,11 +7,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from sc_modeling.config import CardProfile
 from sc_modeling.critic.plot_diagnostics import _resolve_diagnostic_inputs, generate_diagnostics
-from sc_modeling.gates.parity_gate import verify_model_parity
+from sc_modeling.gates.parity_gate import load_online_predictor_module, verify_model_parity
 
 DEFAULT_CRITIC_THRESHOLDS: dict[str, float] = {
     "max_single_feature_share_warn": 0.40,
@@ -40,8 +41,9 @@ def run_critic_check(
     oos_eval_path: Path | None = None,
     allow_in_sample: bool = False,
     thresholds: dict[str, float] | None = None,
+    rules_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Run deterministic Critic audit over OOS diagnostics, Gate 2/5 status, and export packet."""
+    """执行确定性 Critic 审计（OOS 诊断、Gate 2/5 及可选规则书 3 项安全门禁），并导出评审包。"""
     thr = {**DEFAULT_CRITIC_THRESHOLDS, **dict(thresholds or {})}
     resolved_meta = Path(meta_path).resolve()
     meta = json.loads(resolved_meta.read_text(encoding="utf-8"))
@@ -263,6 +265,193 @@ def run_critic_check(
     else:
         _add_check("upstream_gate2_ok", "PASS", "not_provided", None)
 
+    # 10. 可选规则书确定性审计（仅在传入 rules_path 时执行，不传时 100% 保持既有行为）
+    resolved_rules_path: Path | None = None
+    rules_audit: dict[str, Any] | None = None
+    if rules_path is not None:
+        from sc_modeling.rules import RuleBook, audit_rulebook
+
+        resolved_rules_path = Path(rules_path).resolve()
+        rulebook = RuleBook.load(resolved_rules_path)
+        needed_rule_feats = {
+            clause.feature
+            for rule in rulebook.rules
+            for clause in rule.conditions
+        }
+
+        # Step 1: 优先复用 oos_eval_preds.parquet 构造与模型同源的 OOS 特征帧与预测概率
+        rules_time_col: str | None = None
+        rules_y: np.ndarray | None = None
+        rules_scores: np.ndarray | None = None
+        if resolved_oos.exists():
+            rules_eval_df = pd.read_parquet(resolved_oos)
+            if "anchor_time" in rules_eval_df.columns and "order_id" in rules_eval_df.columns:
+                rules_eval_df = rules_eval_df.sort_values(
+                    ["anchor_time", "order_id"], kind="mergesort"
+                ).reset_index(drop=True)
+            rules_time_col = "anchor_time" if "anchor_time" in rules_eval_df.columns else None
+            if "label_bad" in rules_eval_df.columns:
+                rules_y = rules_eval_df["label_bad"].to_numpy(dtype=np.int64)
+            if "p_bad" in rules_eval_df.columns:
+                rules_scores = rules_eval_df["p_bad"].to_numpy(dtype=np.float64)
+
+            # 若规则依赖了未写入 oos_eval_preds.parquet 的非入模特征，尝试从 dataset_dir/dataset_path 按 order_id 补齐
+            missing_rule_feats = [c for c in needed_rule_feats if c not in rules_eval_df.columns]
+            if missing_rule_feats and "order_id" in rules_eval_df.columns:
+                aux_df: pd.DataFrame | None = None
+                if dataset_dir is not None or (
+                    dataset_path is not None and Path(dataset_path).exists()
+                ):
+                    aux_raw: pd.DataFrame | None = None
+                    if dataset_dir is None and dataset_path is not None:
+                        ds_p = Path(dataset_path).resolve()
+                        aux_raw = pd.read_parquet(ds_p) if ds_p.suffix == ".parquet" else pd.read_csv(ds_p)
+                    aux_eval, aux_feat, _ = _resolve_diagnostic_inputs(
+                        df=aux_raw,
+                        profile=profile,
+                        meta=meta,
+                        dataset_dir=dataset_dir,
+                        recipe_path=recipe_path,
+                        eval_df=None,
+                        feat_df=None,
+                    )
+                    extra_aux = [c for c in aux_feat.columns if c not in aux_eval.columns]
+                    aux_df = pd.concat(
+                        [aux_eval.reset_index(drop=True), aux_feat[extra_aux].reset_index(drop=True)],
+                        axis=1,
+                    )
+                if aux_df is not None and "order_id" in aux_df.columns:
+                    take_cols = ["order_id"] + [
+                        c for c in missing_rule_feats if c in aux_df.columns
+                    ]
+                    if len(take_cols) > 1:
+                        rules_eval_df = rules_eval_df.merge(
+                            aux_df[take_cols].drop_duplicates(subset=["order_id"]),
+                            on="order_id",
+                            how="left",
+                        )
+        else:
+            # 无 oos_eval_preds.parquet 时回退合并 eval_resolved 与 feat_resolved，并用在线纯 Python 引擎现算概率
+            if eval_resolved is None or feat_resolved is None:
+                raise RuntimeError("Missing diagnostic frames for rulebook audit when oos_eval_preds is absent")
+            base_eval = eval_resolved.reset_index(drop=True)
+            feat_reset = feat_resolved.reset_index(drop=True)
+            extra_feat_cols = [c for c in feat_reset.columns if c not in base_eval.columns]
+            rules_eval_df = pd.concat([base_eval, feat_reset[extra_feat_cols]], axis=1)
+            cand_tcol = (
+                "anchor_time"
+                if "anchor_time" in rules_eval_df.columns
+                else str(profile.schema_contract["anchor_time_col"]).split(".")[-1]
+            )
+            rules_time_col = cand_tcol if cand_tcol in rules_eval_df.columns else None
+            if label_col in rules_eval_df.columns:
+                rules_y = rules_eval_df[label_col].to_numpy(dtype=np.int64)
+            online_mod = load_online_predictor_module(profile.predictor_path)
+            pure_tree = online_mod.PurePythonTreePredictor(meta["tree_structure_dump"])
+            x_arr = feat_reset[features].to_numpy(dtype=np.float64)
+            probs = np.array(
+                [pure_tree.predict_proba(x_arr[i])[0] for i in range(len(x_arr))],
+                dtype=np.float64,
+            )
+            if str(meta.get("target_polarity", profile.candidate_target_polarity)) == "good_is_1":
+                probs = 1.0 - probs
+            rules_scores = probs
+
+        # Step 2: 执行规则书确定性审计并转化为 3 项标准 Critic 检查项
+        rules_audit = audit_rulebook(
+            rules_eval_df,
+            rulebook,
+            profile,
+            time_col=rules_time_col,
+            y=rules_y,
+            scores=rules_scores,
+        )
+
+        # 检查 10a: 黑名单泄漏与月度覆盖率断崖门禁（兼容 audit_rulebook 的 blocking_flags / warning_flags 键名）
+        leakage_chk = rules_audit.get("leakage_check") or {}
+        cliff_chk = rules_audit.get("coverage_cliff_check") or {}
+        leak_viol = list(leakage_chk.get("blocking_flags", leakage_chk.get("violations", [])))
+        cliff_viol = list(cliff_chk.get("blocking_flags", cliff_chk.get("violations", [])))
+        leak_warn = list(leakage_chk.get("warning_flags", leakage_chk.get("warnings", [])))
+        cliff_warn = list(cliff_chk.get("warning_flags", cliff_chk.get("warnings", [])))
+        if (leakage_chk.get("passed") is False) or leak_viol or (cliff_chk.get("passed") is False) or cliff_viol:
+            _add_check(
+                "rule_leakage_and_cliff",
+                "BLOCK",
+                f"leakage_blocking={leak_viol}, cliff_blocking={cliff_viol}",
+                {"leakage_check": leakage_chk, "coverage_cliff_check": cliff_chk},
+            )
+        elif cliff_warn or leak_warn:
+            _add_check(
+                "rule_leakage_and_cliff",
+                "WARN",
+                f"leakage_warnings={leak_warn}, coverage_cliff_warnings={cliff_warn}",
+                {"leakage_check": leakage_chk, "coverage_cliff_check": cliff_chk},
+            )
+        else:
+            _add_check(
+                "rule_leakage_and_cliff",
+                "PASS",
+                "zero forbidden table/column leakage and stable monthly coverage",
+                {"leakage_passed": True, "cliff_passed": True},
+            )
+
+        # 检查 10b: Fail-Closed 逐列缺失注入安全自检
+        fc_chk = rules_audit.get("fail_closed_check") or {}
+        fc_viol = list(fc_chk.get("violations", []))
+        fc_warn = list(fc_chk.get("warnings", []))
+        if (fc_chk.get("passed") is False) or fc_viol:
+            _add_check(
+                "rule_fail_closed_safety",
+                "BLOCK",
+                f"fail_closed_violations={fc_viol}",
+                fc_chk,
+            )
+        elif fc_warn:
+            _add_check(
+                "rule_fail_closed_safety",
+                "WARN",
+                f"fail_closed_warnings={fc_warn}",
+                fc_chk,
+            )
+        else:
+            _add_check(
+                "rule_fail_closed_safety",
+                "PASS",
+                "all non-is_null rules verified fail-closed under NaN injection",
+                {"passed": True},
+            )
+
+        # 检查 10c: 联合漏斗边际净收益与拒/捞冲突率检查（从 funnel_check["funnel"] 正确提取 non_negative_gain）
+        funnel_chk = rules_audit.get("funnel_check") or {}
+        conflict_chk = rules_audit.get("conflict_check") or {}
+        funnel_body = funnel_chk.get("funnel") if isinstance(funnel_chk.get("funnel"), dict) else {}
+        non_neg = funnel_body.get("non_negative_gain", funnel_chk.get("non_negative_gain"))
+        funnel_passed = funnel_chk.get("passed")
+        conflict_warns = list(conflict_chk.get("warning_flags", conflict_chk.get("warnings", [])))
+        conflict_rate = float(conflict_chk.get("conflict_rate", 0.0) or 0.0)
+        if non_neg is False or funnel_passed is False:
+            _add_check(
+                "rule_funnel_marginal_gain",
+                "BLOCK",
+                f"dev joint funnel degraded (non_negative_gain={non_neg})",
+                {"funnel_check": funnel_chk, "conflict_check": conflict_chk},
+            )
+        elif conflict_warns or conflict_chk.get("passed") is False or conflict_rate > 0.25:
+            _add_check(
+                "rule_funnel_marginal_gain",
+                "WARN",
+                f"high reject/rescue conflict (rate={conflict_rate:.4f}, warnings={conflict_warns})",
+                {"funnel_check": funnel_chk, "conflict_check": conflict_chk},
+            )
+        else:
+            _add_check(
+                "rule_funnel_marginal_gain",
+                "PASS",
+                f"joint funnel non-negative gain verified (conflict_rate={conflict_rate:.4f})",
+                {"non_negative_gain": non_neg, "conflict_rate": conflict_rate},
+            )
+
     passed = len(blocking_flags) == 0
     verdict = "APPROVE_PENDING_VISUAL" if passed else "REJECT"
     plots = list(diag["plots"])
@@ -305,7 +494,10 @@ def run_critic_check(
         "parity": parity_res.to_dict(),
         "visual_review_checklist": visual_checklist,
     }
+    if resolved_rules_path is not None and rules_audit is not None:
+        packet["rules_path"] = str(resolved_rules_path)
+        packet["rules_audit"] = rules_audit
     packet_path = Path(diag["output_dir"]) / "critic_packet.json"
-    packet_path.write_text(json.dumps(packet, ensure_ascii=False, indent=2), encoding="utf-8")
+    packet_path.write_text(json.dumps(packet, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     packet["packet_path"] = str(packet_path)
     return packet

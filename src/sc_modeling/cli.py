@@ -162,6 +162,20 @@ def main(argv: list[str] | None = None) -> int:
     p_diag.add_argument("--meta-path", required=True)
     p_diag.add_argument("--run-id", required=True)
 
+    # 规则挖掘子命令（严格 Dev-Only，零 OOT 窥探，输出声明式 rulebook_dev.json）
+    p_rm = sub.add_parser(
+        "rule-mine",
+        help="Dev-Only rule mining (Hard-Reject / Gray-Rescue) with Coverage Cliff & Fail-Closed gates",
+    )
+    p_rm.add_argument("--profile", required=True)
+    p_rm.add_argument("--meta-path", required=True)
+    p_rm.add_argument("--dataset", default=None)
+    p_rm.add_argument("--dataset-dir", default=None)
+    p_rm.add_argument("--recipe", default=None)
+    p_rm.add_argument("--mode", choices=["both", "reject", "rescue"], default="both")
+    p_rm.add_argument("--candidates-in", default=None)
+    p_rm.add_argument("--run-id", default=None)
+
     p_crit = sub.add_parser("critic-check", help="Layer 3: Run deterministic Critic red-flag checks & export visual packet")
     p_crit.add_argument("--profile", required=True)
     p_crit.add_argument("--meta-path", required=True)
@@ -170,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     p_crit.add_argument("--dataset-dir", default=None)
     p_crit.add_argument("--recipe", default=None)
     p_crit.add_argument("--report-path", default=None)
+    p_crit.add_argument("--rules-path", default=None, help="Optional declarative rulebook_dev.json for Critic rule audit")
 
     p_har = sub.add_parser("score-harness", help="Layer 4: Run 15 Traps + 3 Macro E2E Benchmarks + 3 Trace Evals")
     p_har.add_argument("--profile", default="ng_a_card")
@@ -190,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rel.add_argument("--meta-path", required=True)
     p_rel.add_argument("--version", required=True)
     p_rel.add_argument("--publish-dir", default=None)
+    p_rel.add_argument("--rules-path", default=None, help="Optional declarative rulebook_dev.json for one-shot OOT evaluation")
     p_rel.add_argument(
         "--skip-trace-gate",
         action="store_true",
@@ -492,6 +508,39 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
         _print_json(res)
         return 0, {"run_id": res.get("run_id"), "leakage_alert": bool(res.get("leakage_alert", False))}
 
+    if args.command == "rule-mine":
+        # 延迟导入规则挖掘模块，严格保持 Dev-Only 零 OOT 窥探
+        from sc_modeling.rules import run_rule_mining
+
+        ds_path = Path(args.dataset).resolve() if args.dataset else None
+        ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else None
+        if ds_path is None and ds_dir is None:
+            if profile.default_multidomain_dir.exists():
+                ds_dir = profile.default_multidomain_dir
+            else:
+                ds_path = profile.default_dataset_path
+        rec = Path(args.recipe).resolve() if args.recipe else None
+        cand_in = Path(args.candidates_in).resolve() if args.candidates_in else None
+        meta_resolved = Path(args.meta_path).resolve()
+        res = run_rule_mining(
+            profile=profile,
+            meta_path=meta_resolved,
+            dataset_path=ds_path,
+            dataset_dir=ds_dir,
+            recipe_path=rec,
+            mode=args.mode,
+            candidates_in=cand_in,
+            run_id=args.run_id,
+        )
+        _print_json(res)
+        return (0 if res["passed"] else 1), {
+            "passed": bool(res["passed"]),
+            "run_id": res.get("run_id"),
+            "selected_count": res.get("selected_count"),
+            "rulebook_path": res.get("rulebook_path"),
+            "oot_accessed": False,
+        }
+
     if args.command == "critic-check":
         ds_path = Path(args.dataset).resolve() if args.dataset else None
         ds_dir = Path(args.dataset_dir).resolve() if args.dataset_dir else None
@@ -502,6 +551,7 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
                 ds_path = profile.default_dataset_path
         rec = Path(args.recipe).resolve() if args.recipe else None
         rep = Path(args.report_path).resolve() if args.report_path else None
+        rules_p = Path(args.rules_path).resolve() if args.rules_path else None
         meta_resolved = Path(args.meta_path).resolve()
         res = run_critic_check(
             profile=profile,
@@ -511,14 +561,18 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
             dataset_dir=ds_dir,
             recipe_path=rec,
             report_path=rep,
+            rules_path=rules_p,
         )
         _print_json(res)
-        return (0 if res["passed"] else 1), {
+        trace_info: dict[str, Any] = {
             "passed": bool(res["passed"]),
             "verdict": res["verdict"],
             "run_id": args.run_id,
             "meta_path": str(meta_resolved),
         }
+        if rules_p is not None:
+            trace_info["rules_path"] = str(rules_p)
+        return (0 if res["passed"] else 1), trace_info
 
     if args.command == "score-harness":
         root_str = str(profile.project_root)
@@ -597,6 +651,7 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
                     "oot_accessed": False,
                 }
         pub = Path(args.publish_dir).resolve() if args.publish_dir else None
+        rules_p = Path(args.rules_path).resolve() if args.rules_path else None
         if args.dataset_dir:
             rec = Path(args.recipe).resolve() if args.recipe else None
             res = release_multidomain_on_locked_oot(
@@ -608,6 +663,7 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
                 canary_ratio=args.canary_ratio,
                 publish_dir=pub,
                 enforce_trace_gate=not bool(args.skip_trace_gate),
+                rules_path=rules_p,
             )
         else:
             df = _load_dataset(profile, args.dataset)
@@ -618,15 +674,19 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
                 version=args.version,
                 publish_dir=pub,
                 enforce_trace_gate=not bool(args.skip_trace_gate),
+                rules_path=rules_p,
             )
         _print_json(res)
-        return (0 if res["parity_passed"] else 1), {
+        rel_trace: dict[str, Any] = {
             "parity_passed": bool(res["parity_passed"]),
             "version": args.version,
             "trace_gate_overridden": bool(args.skip_trace_gate),
             "meta_path": str(meta_resolved),
             "oot_accessed": True,
         }
+        if rules_p is not None:
+            rel_trace["rules_path"] = str(rules_p)
+        return (0 if res["parity_passed"] else 1), rel_trace
 
     if args.command == "monitor-baseline":
         ds_path = Path(args.dataset).resolve() if args.dataset else None
