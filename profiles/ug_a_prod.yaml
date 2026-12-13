@@ -21,7 +21,7 @@ candidate:
   target_polarity: bad_is_1
   transforms_module: features/ug_a_prod_transforms.py
   registry_path: features/ug_feature_registry.json
-  recipe_path: features/recipes/ug_a_prod_v1.yaml
+  recipe_path: features/recipes/ug_a_prod_v2.yaml
   pit_sql_path: data/pit_sql/ug_a_prod/spine.sql
   default_dataset_path: tmp/datasets/prod/ug_a_prod/spine.parquet
   default_multidomain_dir: tmp/datasets/prod/ug_a_prod
@@ -212,3 +212,4 @@ monitor:
   order_is_usernew: 1
   rollout_env_prefix: UG_A_CARD
   rollout_salt: ug_a_prod_salt_2026
+  default_challenger_version: ug_t89_90_91_a_credit_v2.0.0

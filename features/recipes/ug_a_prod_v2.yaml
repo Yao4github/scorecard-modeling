@@ -1,0 +1,91 @@
+recipe_id: ug_a_prod_v2
+country: UG
+tenant_ids:
+  - 89
+  - 90
+  - 91
+anchor_type: credit_granting
+description: >-
+  乌干达首贷主力租户（89/90/91）多域授信 A 卡 V2 最终收敛配方（2026-04+ 稳态窗 17 维）。
+  训练起点 anchor_time >= 2026-04-01（剔除早期 D1/D2/D4 覆盖断崖样本）；基于 r5 剔除
+  2026-04+ 方向反转列 d4_age_kyc 并并入同向高稳列 d3_gad_source，保留 D7 定位强度特征。
+
+numeric_features:
+  # D1 NetEase（修完千秒时间差后线上真秒对齐）
+  - name: d1_nd_reg_to_nd_log_sec
+    cn_name: 注册至设备指纹上报耗时对数
+    lineage: user_info.create_time, netease_device_risk_check_result.create_time
+    monotone_constraint: -1
+  - name: d1_nd_screen_bright
+    cn_name: 屏幕亮度
+    lineage: netease_device_risk_check_result.screen_bright
+    monotone_constraint: 0
+  # D2 换机历史（修完千秒 Bug 后线上真秒对齐）
+  - name: d2_log_secs_since_last_swap
+    cn_name: 距上次换机秒数对数
+    lineage: user_device_update_log.create_time, order_apply.create_time
+    monotone_constraint: -1
+  # D3 归因与申请时序（修完千秒 Bug 后线上真秒对齐）
+  - name: d3_log_reg_to_credit_sec
+    cn_name: 注册至授信耗时对数
+    lineage: user_info.create_time, rcp_product_credit.create_time
+    monotone_constraint: -1
+  - name: d3_is_rush_credit_10m
+    cn_name: 注册10分钟内极速授信标志
+    lineage: user_info.create_time, rcp_product_credit.create_time
+    monotone_constraint: 1
+  - name: d3_credit_dow
+    cn_name: 授信星期几(0-6)
+    lineage: rcp_product_credit.create_time, order_apply.create_time
+    monotone_constraint: 0
+  - name: d3_gad_source
+    cn_name: Google广告来源标识
+    lineage: user_install_attribution.gad_source
+    monotone_constraint: 0
+  # D5 跨租户共债
+  - name: d5_co_prior_order_cnt
+    cn_name: 他租户历史申贷总单数
+    lineage: order_apply.id_card, order_apply.create_time
+    monotone_constraint: -1
+  - name: d5_co_funded_cnt
+    cn_name: 他租户同NIN历史放款单数
+    lineage: order_apply.id_card, order_apply.loan_time
+    monotone_constraint: -1
+  - name: d5_co_settled_ratio
+    cn_name: 他租户放款结清率
+    lineage: order_apply.id_card, order_apply.loan_time, order_repay.status
+    monotone_constraint: -1
+  # D6 UG MoMo 钱包与 GSM
+  - name: d6_mom_p2p_recv_amt_6m
+    cn_name: 6月内P2P收款金额
+    lineage: radar_dt_phill_customer_202411.mom_p2p_received_amt_6m
+    monotone_constraint: -1
+  - name: d6_mom_log_turnover_3m
+    cn_name: 3月内MoMo总流水对数log1p
+    lineage: radar_dt_phill_customer_202411.mom_deposit_amt_3m, radar_dt_phill_customer_202411.mom_withdrawal_amt_3m, radar_dt_phill_customer_202411.mom_p2p_send_amt_3m, radar_dt_phill_customer_202411.mom_p2p_received_amt_3m
+    monotone_constraint: -1
+  - name: d6_mom_deposit_max_amt_3m
+    cn_name: 3月内最大单笔充值金额
+    lineage: radar_dt_phill_customer_202411.mom_deposit_max_amt_3m
+    monotone_constraint: -1
+  - name: d6_gsm_nta_amt_3m
+    cn_name: 3月内GSM消费额(nta)
+    lineage: radar_dt_phill_customer_202411.gsm_nta_amt_3m
+    monotone_constraint: -1
+  # D7 贷前 GPS 定位
+  - name: d7_has_pre_credit_loc
+    cn_name: 贷前是否存在GPS定位记录
+    lineage: user_location_record.id
+    monotone_constraint: 1
+  - name: d7_loc_record_cnt
+    cn_name: 贷前30天GPS定位记录数
+    lineage: user_location_record.id
+    monotone_constraint: 0
+
+woe_categorical_features:
+  - name: woe_cat_utm_source
+    raw_col: cat_utm_source
+    cn_name: 安装归因UTM来源WoE
+    lineage: user_install_attribution.utm_source
+    smoothing: 40.0
+    min_count: 30

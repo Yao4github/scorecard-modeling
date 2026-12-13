@@ -31,6 +31,7 @@ WHERE oa.tenant_id IN (89, 90, 91)
   AND oa.loan_time IS NOT NULL
   AND oa.id_card IS NOT NULL
   AND oa.id_card <> ''
-  AND oa.create_time >= DATE_SUB(CURRENT_DATE(), INTERVAL 365 DAY)
+  -- 锚定 2026-04-01 稳态起点：剔除 2025-10~2026-03 早期 NetEase/换机/申贷埋点覆盖断崖样本（10%~47%）
+  AND oa.create_time >= '2026-04-01'
   AND oa.first_must_refund_time < DATE_SUB(CURRENT_DATE(), INTERVAL 15 DAY)
 ORDER BY oa.create_time ASC, oa.id ASC;
