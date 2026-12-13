@@ -27,7 +27,7 @@ from sc_modeling.rules.evaluator import evaluate_rulebook, run_fail_closed_missi
 from sc_modeling.rules.funnel import evaluate_joint_funnel
 from sc_modeling.rules.schema import RuleBook
 
-# 评估标签与贷后禁词集合（严禁作为规则条件列）
+# 评估标签与贷后禁词集合（严禁作为规则条件列；含 fpd30/y_fpd30/due_date/loan_time）
 _POST_LOAN_LABEL_COLS: frozenset[str] = frozenset(
     {
         "label_bad",
@@ -35,13 +35,18 @@ _POST_LOAN_LABEL_COLS: frozenset[str] = frozenset(
         "fpd1",
         "fpd7",
         "fpd15",
+        "fpd30",
         "y_fpd1",
         "y_fpd7",
         "y_fpd15",
+        "y_fpd30",
         "overdue_days",
         "overdue_interest",
         "refund_amount",
         "last_refund_time",
+        "first_must_refund_time",
+        "due_date",
+        "loan_time",
     }
 )
 

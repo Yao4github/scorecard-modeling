@@ -1,0 +1,171 @@
+# ==============================================================================
+# NG 租户 9（E4moni）首贷提单审批 A 卡 v1.1 干净稳定特征配方
+# ------------------------------------------------------------------------------
+# 设计目的与相对 v1.0.0 的迭代说明：
+# 1. 彻底剔除存在 2026-10 -> 2026-11 月度覆盖率 29.16pp 断崖的 `crc_total_inquiries`
+#    （`rcp_crc_risk_control_features.total_inquiries`）及同类 4 个查询计数字段；
+# 2. 基于 Dev（4,711 行，严格零 OOT 访问）月度覆盖率审计与三折时间 CV + Meta-Val 消融，
+#    采纳 `Candidate_C2_B3_Plus_CrcRatios`（14 数值 + 2 折内 WoE = 16 特征）：
+#    - 保留 v1.0.0 中覆盖稳定且单调性一致的 9 项核心数值特征与 2 项类别 WoE 特征；
+#    - 新增 5 项经全链路 PIT / 共线性（|corr|<=0.6104 < 0.85）/ 早晚方向一致性与低 PSI 校验的稳定特征：
+#      `user_gender_code`、`dev_update_7d_cnt`、`cd_loan_cnt`、
+#      `crc_performing_facilities_ratio`、`crc_single_institution_concentration`；
+# 3. 所有特征严格满足 PIT <= T_order（其中 CRC 征信与跨租户共债严格 < T_order），
+#    最大月度覆盖跌幅 <= 0.0014，最大早晚 PSI <= 0.0672。
+# ==============================================================================
+
+recipe_id: ng_t9_a_order_v1_1
+country: NG
+tenant_id: 9
+anchor_type: order_approval
+description: >-
+  Nigeria Tenant 9 (E4moni) First-Loan Order-Approval A-Card V1.1 Stable Recipe
+  (>=2026-09-01, strictly PIT <= T_order, drops cliff-prone crc_total_inquiries,
+  adds 5 low-PSI/consistent-direction features: user_gender_code, dev_update_7d_cnt,
+  cd_loan_cnt, crc_performing_facilities_ratio, crc_single_institution_concentration;
+  max |corr|=0.6104 < 0.85, max_cov_drop=0.0014, max_psi=0.0672).
+
+numeric_features:
+  # --- 保留自 v1.0.0 的 9 项稳定数值特征 ---
+  - name: nd_lock_time_hours
+    cn_name: 设备累计锁屏时长(小时)
+    lineage: netease_device_risk_check_result.lock_time
+    coverage: 0.9894
+    iv_dev: 0.02744
+    psi_early_recent: 0.0015
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: log_credit_to_order_min
+    cn_name: 授信至提单间隔对数
+    lineage: rcp_product_credit.create_time, order_apply.create_time
+    coverage: 1.0
+    iv_dev: 0.02461
+    psi_early_recent: 0.0203
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: nd_boot_count
+    cn_name: 设备启动次数
+    lineage: netease_device_risk_check_result.boot_count
+    coverage: 0.9894
+    iv_dev: 0.02215
+    psi_early_recent: 0.0172
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: order_hour
+    cn_name: 当笔提单小时(0-23)
+    lineage: order_apply.create_time
+    coverage: 1.0
+    iv_dev: 0.01443
+    psi_early_recent: 0.0128
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: apply_amt_to_monthly_income_ratio
+    cn_name: 申请金额占申报月收入比
+    lineage: order_apply.loan_amount, user_info.monthly_income
+    coverage: 0.9972
+    iv_dev: 0.01326
+    psi_early_recent: 0.0672
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: liveness_succ_dur_sec
+    cn_name: 最近一次活体成功耗时(秒)
+    lineage: user_liveness_log.liveness_start_time, user_liveness_log.liveness_success_time
+    coverage: 0.9866
+    iv_dev: 0.01173
+    psi_early_recent: 0.0051
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: user_age_years
+    cn_name: 用户年龄(岁)
+    lineage: user_info.birthday, radar_bvn_info_v2.dob, order_apply.create_time
+    coverage: 1.0
+    iv_dev: 0.01012
+    psi_early_recent: 0.0047
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: nd_screen_bright
+    cn_name: 屏幕亮度值
+    lineage: netease_device_risk_check_result.screen_bright
+    coverage: 0.9894
+    iv_dev: 0.00998
+    psi_early_recent: 0.0053
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: app_inst_update_cnt
+    cn_name: 截至提单App实例重装次数
+    lineage: user_app_instance_id_update_log.id
+    coverage: 1.0
+    iv_dev: 0.01144
+    psi_early_recent: 0.0
+    risk_direction: '-'
+    monotone_constraint: -1
+
+  # --- v1.1 新增 5 项高稳定低冗余数值特征 ---
+  - name: user_gender_code
+    cn_name: 用户性别编码
+    lineage: user_info.gender, radar_bvn_info_v2.sex
+    coverage: 1.0
+    iv_dev: 0.02102
+    psi_early_recent: 0.0
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: dev_update_7d_cnt
+    cn_name: 近7天设备变更次数
+    lineage: user_device_update_log.create_time, user_device_update_log.id
+    coverage: 1.0
+    iv_dev: 0.01382
+    psi_early_recent: 0.0002
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: cd_loan_cnt
+    cn_name: 跨租户历史总放款次数
+    lineage: order_apply.bvn_no, order_apply.loan_time, order_apply.create_time
+    coverage: 1.0
+    iv_dev: 0.01735
+    psi_early_recent: 0.0
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: crc_performing_facilities_ratio
+    cn_name: CRC正常履约授信占比
+    lineage: rcp_crc_risk_control_features.performing_facilities_ratio
+    coverage: 0.8805
+    iv_dev: 0.01890
+    psi_early_recent: 0.0058
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: crc_single_institution_concentration
+    cn_name: CRC单一机构集中度
+    lineage: rcp_crc_risk_control_features.single_institution_concentration
+    coverage: 0.8805
+    iv_dev: 0.01307
+    psi_early_recent: 0.0102
+    risk_direction: '+'
+    monotone_constraint: 1
+
+woe_categorical_features:
+  # --- 保留自 v1.0.0 的 2 项折内平滑 WoE 类别特征 ---
+  - name: woe_cat_apply_bank_name
+    raw_col: cat_apply_bank_name
+    cn_name: 当笔收款银行名称WoE
+    lineage: order_apply.bank_name
+    smoothing: 25.0
+    min_count: 20
+  - name: woe_cat_nd_network_type
+    raw_col: cat_nd_network_type
+    cn_name: 网易设备网络类型WoE
+    lineage: netease_device_risk_check_result.network_type
+    smoothing: 25.0
+    min_count: 20
+
+# 明确排除的高风险/断崖/共线/防泄漏列清单（仅供人工与审计追溯）
+excluded_tables_and_columns:
+  - rcp_crc_risk_control_features.total_inquiries (2026-10 -> 11 覆盖率骤降 29.16pp)
+  - rcp_crc_risk_control_features.one_month_recent_inquiries (2026-10 -> 11 覆盖率骤降 29.16pp)
+  - rcp_crc_risk_control_features.six_month_recent_inquiries (2026-10 -> 11 覆盖率骤降 29.16pp)
+  - rcp_crc_risk_control_features.days_since_latest_inquiry (2026-10 -> 11 覆盖率骤降 29.16pp)
+  - face_compare_record.* (+7s 后置落库且信号平坦)
+  - user_bvn_bank_check.* (仅 PRIMARY(id)，无 user_id/bvn_no 索引)
+  - user_info.score / user_info.is_scored (防止与上游授信 A 卡分数耦合)
+  - user_phone_device.* / user_extra.last_login_* (原地覆写时间泄漏)
+  - user_liveness_log.receive_order_apply_time / order_apply_end_time / update_time (贷后更新)
+  - device_risk_record.* / user_mono_account.* / order_apply.coupon_amount

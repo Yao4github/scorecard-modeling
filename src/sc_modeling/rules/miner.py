@@ -41,11 +41,13 @@ from sc_modeling.rules.evaluator import (
 from sc_modeling.rules.funnel import evaluate_joint_funnel
 from sc_modeling.rules.schema import ConditionClause, RuleBook, RuleSpec
 
-# 自动挖掘时绝不进入候选特征池的元数据与评估标签列
+# 自动挖掘时绝不进入候选特征池的元数据与评估标签列（含 fpd30/y_fpd30 及 spine 元数据）
 _META_EXCLUDE_COLS: frozenset[str] = frozenset(
     {
         "order_id",
         "user_id",
+        "tenant_id",
+        "product_id",
         "bvn_number",
         "bvn_no",
         "nin_number",
@@ -54,16 +56,22 @@ _META_EXCLUDE_COLS: frozenset[str] = frozenset(
         "anchor_time",
         "anchor_month",
         "due_date",
+        "first_must_refund_time",
+        "loan_time",
         "order_create_time",
         "credit_attempt_cnt",
+        "apply_actual_loan_amount",
+        "apply_bank_id",
         "label_bad",
         "spine_label_bad",
         "fpd1",
         "fpd7",
         "fpd15",
+        "fpd30",
         "y_fpd1",
         "y_fpd7",
         "y_fpd15",
+        "y_fpd30",
         "overdue_days",
         "overdue_interest",
         "refund_amount",

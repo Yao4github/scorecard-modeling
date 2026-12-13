@@ -765,3 +765,47 @@ def test_e2e_critic_check_and_release_oot_with_and_without_rules_path(
     rule_mine_traces = [t for t in trace_lines if t.get("command") == "rule-mine"]
     assert len(rule_mine_traces) >= 1
     assert rule_mine_traces[-1].get("oot_accessed") is False
+
+
+def test_rule_miner_and_auditor_block_fpd30_post_loan_leakage() -> None:
+    """回归防泄漏：确保 fpd30/y_fpd30/first_must_refund_time 既不会进入自动挖矿候选池，也会被审计器拦截。"""
+    from sc_modeling.rules.miner import _select_clean_numeric_features
+
+    df = _build_synthetic_rule_dataset(n_rows=360, seed=404)
+    # 注入与目标强相关的评估标签列 fpd30 / y_fpd30，验证不会被自动挖矿拾取
+    df["fpd30"] = df["label_bad"].to_numpy(dtype=np.int64)
+    df["y_fpd30"] = df["label_bad"].to_numpy(dtype=np.int64)
+
+    profile = load_profile("ng_pre_fraud")
+    cands = _select_clean_numeric_features(df, profile)
+    assert "fpd30" not in cands
+    assert "y_fpd30" not in cands
+    assert "fpd15" not in cands
+
+    # 手工构造引用 fpd30 / y_fpd30 的作弊规则，audit_rulebook 必须 BLOCK
+    cheat_rb = RuleBook(
+        card_id="ng_pre_fraud",
+        version="v1.0.0-fpd30-leak",
+        rules=[
+            RuleSpec(
+                rule_id="RESCUE_LEAK_FPD30",
+                name="误用贷后fpd30标签列",
+                rule_type="GRAY_RESCUE",
+                tier="Tier-1A",
+                conditions=(ConditionClause(feature="fpd30", op="eq", value=0),),
+                source_columns=("order_apply.create_time",),
+            ),
+            RuleSpec(
+                rule_id="RESCUE_LEAK_YFPD30",
+                name="误用贷后y_fpd30标签列",
+                rule_type="GRAY_RESCUE",
+                tier="Tier-1A",
+                conditions=(ConditionClause(feature="y_fpd30", op="eq", value=0),),
+                source_columns=("order_apply.create_time",),
+            ),
+        ],
+    )
+    aud = audit_rulebook(df, cheat_rb, profile, time_col="anchor_time")
+    assert aud["passed"] is False
+    assert aud["leakage_check"]["passed"] is False
+    assert len(aud["blocking_flags"]) >= 2

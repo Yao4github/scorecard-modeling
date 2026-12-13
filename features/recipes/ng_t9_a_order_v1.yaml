@@ -1,0 +1,109 @@
+recipe_id: ng_t9_a_order_v1
+country: NG
+tenant_id: 9
+anchor_type: order_approval
+description: Nigeria Tenant 9 (E4moni) First-Loan Order-Approval A-Card V1 Clean Recipe
+  (>=2026-09-01, strictly PIT <= T_order, zero-collinearity |corr|<0.85, all early/recent
+  Spearman direction consistent, PSI < 0.20, excludes post-create face_compare_record
+  and unindexed user_bvn_bank_check).
+numeric_features:
+- name: nd_lock_time_hours
+  cn_name: 设备累计锁屏时长(小时)
+  lineage: netease_device_risk_check_result.lock_time
+  coverage: 0.9894
+  iv_dev: 0.0275
+  psi_early_recent: 0.0020
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: log_credit_to_order_min
+  cn_name: 授信至提单间隔对数
+  lineage: rcp_product_credit.create_time, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.02492
+  psi_early_recent: 0.0188
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: nd_boot_count
+  cn_name: 设备启动次数
+  lineage: netease_device_risk_check_result.boot_count
+  coverage: 0.9894
+  iv_dev: 0.02243
+  psi_early_recent: 0.0156
+  risk_direction: +
+  monotone_constraint: 1
+- name: crc_total_inquiries
+  cn_name: CRC总查询次数
+  lineage: rcp_crc_risk_control_features.total_inquiries
+  coverage: 0.7867
+  iv_dev: 0.0215
+  psi_early_recent: 0.1806
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: order_hour
+  cn_name: 当笔提单小时(0-23)
+  lineage: order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.01458
+  psi_early_recent: 0.0145
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: apply_amt_to_monthly_income_ratio
+  cn_name: 申请金额占申报月收入比
+  lineage: order_apply.loan_amount, user_info.monthly_income
+  coverage: 0.9972
+  iv_dev: 0.0133
+  psi_early_recent: 0.0470
+  risk_direction: +
+  monotone_constraint: 1
+- name: liveness_succ_dur_sec
+  cn_name: 最近一次活体成功耗时(秒)
+  lineage: user_liveness_log.liveness_start_time, user_liveness_log.liveness_success_time
+  coverage: 0.9866
+  iv_dev: 0.01179
+  psi_early_recent: 0.0060
+  risk_direction: +
+  monotone_constraint: 1
+- name: user_age_years
+  cn_name: 用户年龄(岁)
+  lineage: user_info.birthday, radar_bvn_info_v2.dob, order_apply.create_time
+  coverage: 1.0
+  iv_dev: 0.01024
+  psi_early_recent: 0.0046
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: nd_screen_bright
+  cn_name: 屏幕亮度值
+  lineage: netease_device_risk_check_result.screen_bright
+  coverage: 0.9894
+  iv_dev: 0.01004
+  psi_early_recent: 0.0038
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: app_inst_update_cnt
+  cn_name: 截至提单App实例重装次数
+  lineage: user_app_instance_id_update_log.id
+  coverage: 1.0
+  iv_dev: 0.0100
+  psi_early_recent: 0.0
+  risk_direction: '-'
+  monotone_constraint: -1
+woe_categorical_features:
+- name: woe_cat_apply_bank_name
+  raw_col: cat_apply_bank_name
+  cn_name: 当笔收款银行名称WoE
+  lineage: order_apply.bank_name
+  smoothing: 25.0
+  min_count: 20
+- name: woe_cat_nd_network_type
+  raw_col: cat_nd_network_type
+  cn_name: 网易设备网络类型WoE
+  lineage: netease_device_risk_check_result.network_type
+  smoothing: 25.0
+  min_count: 20
+excluded_tables_and_columns:
+- face_compare_record.* (post-create +7s lag, 100% matched=1 on loaned orders, flat score FPD15)
+- user_bvn_bank_check.* (only PRIMARY(id), no index on user_id/bvn_no)
+- user_info.score / user_info.is_scored (anti-coupling with upstream A-card)
+- user_phone_device.* / user_extra.last_login_* (in-place overwrite leakage)
+- user_liveness_log.receive_order_apply_time / order_apply_end_time / update_time (post-order updates)
+- device_risk_record.* / user_mono_account.* / order_apply.coupon_amount
