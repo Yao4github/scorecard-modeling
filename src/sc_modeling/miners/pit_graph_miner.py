@@ -15,6 +15,18 @@ import numpy as np
 import pandas as pd
 
 
+def _to_epoch_sec_int64(series: pd.Series) -> np.ndarray:
+    """将时间序列向量化转为 int64 秒级 Unix 时间戳（兼容 datetime64[s/ms/us/ns] 与带时区时间）。"""
+    if len(series) == 0:
+        return np.empty(0, dtype=np.int64)
+    ts = pd.to_datetime(series, errors="coerce")
+    if getattr(ts.dt, "tz", None) is not None:
+        ts = ts.dt.tz_convert("UTC").dt.tz_localize(None)
+    sec = (ts - pd.Timestamp("1970-01-01")).dt.total_seconds()
+    # 缺失时间沿用原 int64 // 1e9 对 NaT 的最小哨兵值，避免抛出 IntCastingNaNError
+    return np.where(sec.notna(), sec.fillna(0.0), -9_223_372_036.0).astype(np.int64)
+
+
 def _compute_pit_distinct_users_for_key(
     times_sec: np.ndarray,
     users: np.ndarray,
@@ -99,7 +111,7 @@ def mine_pit_graph_features(
         ("h3_index", f"loc_same_h3_user_cnt_{window_days}d"),
     ]
 
-    tr_times = (pd.to_datetime(train_df["anchor_time"]).astype("int64") // 1_000_000_000).to_numpy(dtype=np.int64)
+    tr_times = _to_epoch_sec_int64(train_df["anchor_time"])
     tr_users = train_df["user_id"].astype(str).to_numpy()
     tr_target_all = np.ones(len(train_df), dtype=bool)
 
@@ -117,7 +129,7 @@ def mine_pit_graph_features(
         return tr_out, None
 
     # For validation rows, history = train + val, target mask = only val rows
-    va_times = (pd.to_datetime(val_df["anchor_time"]).astype("int64") // 1_000_000_000).to_numpy(dtype=np.int64)
+    va_times = _to_epoch_sec_int64(val_df["anchor_time"])
     va_users = val_df["user_id"].astype(str).to_numpy()
     comb_times = np.concatenate([tr_times, va_times])
     comb_users = np.concatenate([tr_users, va_users])

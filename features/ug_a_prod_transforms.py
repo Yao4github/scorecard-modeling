@@ -658,13 +658,16 @@ def _normalize_gender(val: Any) -> str:
 
 
 def _ts_to_sec(series: pd.Series) -> np.ndarray:
-    """将时间序列向量化转为秒级时间戳数组，缺失位置为 NaN。"""
+    """将时间序列向量化转为秒级 Unix 时间戳数组（兼容 datetime64[s/ms/us/ns] 与带时区时间），缺失位置为 NaN。"""
+    if len(series) == 0:
+        return np.empty(0, dtype=np.float64)
+    # Step 1: 统一解析为时间序列，并在存在时区时归一到 UTC naive，避免 Epoch 相减报 tz-mismatch
     ts = pd.to_datetime(series, errors="coerce")
-    ns = ts.astype("int64").to_numpy()
-    out = np.full(len(series), np.nan, dtype=np.float64)
-    valid = ts.notna().to_numpy()
-    out[valid] = (ns[valid] // 1_000_000_000).astype(np.float64)
-    return out
+    if getattr(ts.dt, "tz", None) is not None:
+        ts = ts.dt.tz_convert("UTC").dt.tz_localize(None)
+    # Step 2: 采用分辨率无关的 total_seconds()，彻底规避 Pandas 2.0 Parquet datetime64[us] 下 // 1e9 的千秒偏移 Bug
+    epoch = pd.Timestamp("1970-01-01")
+    return (ts - epoch).dt.total_seconds().to_numpy(dtype=np.float64, copy=True)
 
 
 def build_ug_a_prod_feature_frame(

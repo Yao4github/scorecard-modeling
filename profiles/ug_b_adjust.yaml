@@ -187,11 +187,13 @@ stop_conditions:
   same_error_limit: 3
   max_candidates_per_round: 3
 
+# 已迁至 CREDIT_FINISHED 全量复贷客群，不再仅挂靠初级老客主模型 b_ug_modelv1
 monitor:
   monitor_tenant_ids: [85, 89, 90, 91]
-  online_primary_model: b_ug_modelv1
+  online_primary_model: none
   entity_key: user_id
   shadow_is_new_values: [0, 2]
   order_is_usernew: 2
   rollout_env_prefix: UG_B_CARD
   rollout_salt: ug_b_adjust_salt_2026
+  default_challenger_version: b_ug_adjust_v1.0.0
