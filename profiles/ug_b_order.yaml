@@ -251,7 +251,8 @@ monitor:
   credit_result_table: rcp_product_credit
   order_table: order_apply
   monitor_tenant_ids: [85, 89, 90, 91]
-  online_primary_model: b_ug_modelv1
+  # 复贷提单节点无现役主模型（b_ug_modelv1 为结清调额 B 卡），设为 none 以免误将结清调额流量作为覆盖率分母
+  online_primary_model: none
   entity_key: user_id
   shadow_is_new_values: [0, 2]
   order_is_usernew: 2
