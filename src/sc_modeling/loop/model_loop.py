@@ -484,6 +484,46 @@ def _load_loop_frame(
             combined = pd.concat([spine.reset_index(drop=True), feat_df.drop(columns=dup_cols).reset_index(drop=True)], axis=1)
             return combined, cn_names
 
+        if profile.card_id == "ug_pre_fraud" or "ug_pre_fraud_transforms" in transforms_mod:
+            # UG 租户 89/90/91 首贷前置反欺诈多域加载分支：严格按自然人 NIN 去重并调用无状态特征变换
+            from features.ug_pre_fraud_transforms import (
+                FEATURE_CN_NAMES as UG_PRE_FRAUD_CN_NAMES,
+                build_ug_pre_fraud_feature_frame,
+            )
+
+            cn_names.update(UG_PRE_FRAUD_CN_NAMES)
+            spine = pd.read_parquet(ds_dir / "spine.parquet")
+            spine["anchor_time"] = pd.to_datetime(spine["anchor_time"])
+            spine = spine.sort_values(["anchor_time", "order_id"], kind="mergesort")
+            nat_col = profile.natural_person_col.split(".")[-1]
+            dedup_col = "nin_number" if "nin_number" in spine.columns else (nat_col if nat_col in spine.columns else None)
+            if profile.is_new == 1 and dedup_col:
+                spine = spine.drop_duplicates(dedup_col, keep="first")
+            spine = spine.reset_index(drop=True)
+
+            eval_path = ds_dir / "domain_eval_labels.parquet"
+            if eval_path.exists():
+                eval_df = pd.read_parquet(eval_path)
+                extra_cols = [c for c in ("fpd1", "fpd7", "fpd15") if c in eval_df.columns and c not in spine.columns]
+                if extra_cols:
+                    spine = spine.merge(eval_df[["order_id"] + extra_cols], on="order_id", how="left")
+
+            d_nd = pd.read_parquet(ds_dir / "domain_netease_device.parquet") if (ds_dir / "domain_netease_device.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_dg = pd.read_parquet(ds_dir / "domain_device_graph.parquet") if (ds_dir / "domain_device_graph.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_dh = pd.read_parquet(ds_dir / "domain_device_history.parquet") if (ds_dir / "domain_device_history.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_attr = pd.read_parquet(ds_dir / "domain_attribution.parquet") if (ds_dir / "domain_attribution.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_kyc = pd.read_parquet(ds_dir / "domain_kyc_verify.parquet") if (ds_dir / "domain_kyc_verify.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_cd = pd.read_parquet(ds_dir / "domain_co_debt.parquet") if (ds_dir / "domain_co_debt.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_loc = pd.read_parquet(ds_dir / "domain_location.parquet") if (ds_dir / "domain_location.parquet").exists() else pd.DataFrame(columns=["order_id"])
+            d_momo = pd.read_parquet(ds_dir / "domain_momo_context.parquet") if (ds_dir / "domain_momo_context.parquet").exists() else pd.DataFrame(columns=["order_id"])
+
+            feat_df, _, _ = build_ug_pre_fraud_feature_frame(
+                spine, d_nd, d_dg, d_dh, d_attr, d_kyc, d_cd, d_loc, d_momo
+            )
+            dup_cols = [c for c in feat_df.columns if c in spine.columns]
+            combined = pd.concat([spine.reset_index(drop=True), feat_df.drop(columns=dup_cols).reset_index(drop=True)], axis=1)
+            return combined, cn_names
+
         if profile.card_id == "ug_b_order" or "ug_b_order_transforms" in transforms_mod:
             # UG 租户 89/90/91 复贷提单准入 B 卡多域加载分支：优先直读已对齐的 modeling_table.parquet，缺失时无状态重建
             from features.ug_b_order_transforms import (

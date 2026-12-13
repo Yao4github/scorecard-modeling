@@ -209,22 +209,39 @@ def _build_lineage_lookup(meta: dict[str, Any], profile: CardProfile) -> dict[st
             if cols:
                 lookup[str(fname)] = cols
 
-    # 补充已知 ng_pre_fraud 特征血缘字典（若可用）
-    try:
-        from features.ng_pre_fraud_transforms import FEATURE_LINEAGE as PF_LINEAGE
+    # 按国别与卡种补充对应特征血缘字典（严格国别隔离：UG 卡种严禁回退加载 NG BVN 血缘字典）
+    if profile.card_id == "ug_pre_fraud":
+        try:
+            from features.ug_pre_fraud_transforms import FEATURE_LINEAGE as UG_PF_LINEAGE
 
-        for fname, raw_lin in PF_LINEAGE.items():
-            if fname in lookup:
-                continue
-            cols = tuple(
-                part.strip()
-                for part in str(raw_lin).split(",")
-                if "." in part.strip() and len(part.strip().split(".")) == 2
-            )
-            if cols:
-                lookup[str(fname)] = cols
-    except Exception:
-        pass
+            for fname, raw_lin in UG_PF_LINEAGE.items():
+                if fname in lookup:
+                    continue
+                cols = tuple(
+                    part.strip()
+                    for part in str(raw_lin).split(",")
+                    if "." in part.strip() and len(part.strip().split(".")) == 2
+                )
+                if cols:
+                    lookup[str(fname)] = cols
+        except Exception:
+            pass
+    elif profile.country.upper() == "NG":
+        try:
+            from features.ng_pre_fraud_transforms import FEATURE_LINEAGE as PF_LINEAGE
+
+            for fname, raw_lin in PF_LINEAGE.items():
+                if fname in lookup:
+                    continue
+                cols = tuple(
+                    part.strip()
+                    for part in str(raw_lin).split(",")
+                    if "." in part.strip() and len(part.strip().split(".")) == 2
+                )
+                if cols:
+                    lookup[str(fname)] = cols
+        except Exception:
+            pass
 
     return lookup
 

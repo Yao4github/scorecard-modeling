@@ -358,7 +358,7 @@ def release_multidomain_on_locked_oot(
     uses_loop_transforms = (
         ("numeric_features" in raw_recipe)
         or ("woe_categorical_features" in raw_recipe)
-        or (profile.card_id in ("ug_a_prod", "ng_pre_fraud", "ng_t9_a_order", "ng_t9_b_adjust", "ng_t9_b_order", "ug_b_adjust", "ug_b_order"))
+        or (profile.card_id in ("ug_a_prod", "ng_pre_fraud", "ug_pre_fraud", "ng_t9_a_order", "ng_t9_b_adjust", "ng_t9_b_order", "ug_b_adjust", "ug_b_order"))
     )
 
     recipe_meta: dict[str, Any] = {}
@@ -574,11 +574,64 @@ def release_multidomain_on_locked_oot(
             }
         )
 
+    # 对 UG 首贷前置反欺诈模型（ug_pre_fraud），按契约在 Dev 样本上分别校准 has_device=1/0 的 Top-5%/Top-15% 分组阈值
+    # 并固化至 model_meta.json（严禁用 OOT 拟合阈值；OOT 仅用于验证分组命中与坏账率）
+    grouped_thresholds_meta: dict[str, Any] | None = None
+    oot_grouped_thresholds_eval: dict[str, Any] | None = None
+    if profile.card_id == "ug_pre_fraud" and uses_loop_transforms and "d1_has_netease" in dev_spine.columns:
+        x_dev_full_mat = x_dev.to_numpy(dtype=np.float64)
+        p_dev_full = np.array(
+            [pure_tree.predict_proba(x_dev_full_mat[i])[0] for i in range(len(x_dev_full_mat))],
+            dtype=np.float64,
+        )
+        if polarity == "good_is_1":
+            p_dev_full = 1.0 - p_dev_full
+        dev_has_dev = (pd.to_numeric(dev_spine["d1_has_netease"], errors="coerce").fillna(0.0) == 1.0).to_numpy()
+        oot_has_dev = (pd.to_numeric(oot_spine["d1_has_netease"], errors="coerce").fillna(0.0) == 1.0).to_numpy()
+
+        def _prob_to_pdo(prob: float) -> float:
+            pc = float(np.clip(prob, 1e-6, 1.0 - 1e-6))
+            return round(float(np.clip(b_score - (b_pdo / np.log(2.0)) * np.log(pc / (1.0 - pc)), 300.0, 850.0)), 1)
+
+        grouped_thresholds_meta = {"group_col": "d1_has_netease", "calibrated_on": "dev_only"}
+        oot_grouped_thresholds_eval = {}
+        for g_key, d_mask, o_mask in (
+            ("has_device_1", dev_has_dev, oot_has_dev),
+            ("has_device_0", ~dev_has_dev, ~oot_has_dev),
+        ):
+            p_dg = p_dev_full[d_mask] if d_mask.any() else p_dev_full
+            thr_top5 = float(np.percentile(p_dg, 95.0))
+            thr_top15 = float(np.percentile(p_dg, 85.0))
+            grouped_thresholds_meta[g_key] = {
+                "dev_n": int(d_mask.sum()),
+                "reject_top5_prob_threshold": round(thr_top5, 5),
+                "reject_top5_pdo_cutoff": _prob_to_pdo(thr_top5),
+                "gray_top15_prob_threshold": round(thr_top15, 5),
+                "gray_top15_pdo_cutoff": _prob_to_pdo(thr_top15),
+            }
+            if o_mask.any():
+                p_og = p_oot[o_mask]
+                y_og = y_oot[o_mask]
+                m5 = p_og >= thr_top5
+                m15 = p_og >= thr_top15
+                oot_grouped_thresholds_eval[g_key] = {
+                    "oot_n": int(o_mask.sum()),
+                    "oot_base_bad_rate": round(float(y_og.mean()), 4),
+                    "reject_top5_hit_n": int(m5.sum()),
+                    "reject_top5_hit_rate": round(float(m5.mean()), 4),
+                    "reject_top5_bad_rate": round(float(y_og[m5].mean()), 4) if m5.any() else None,
+                    "gray_top15_hit_n": int(m15.sum()),
+                    "gray_top15_hit_rate": round(float(m15.mean()), 4),
+                    "gray_top15_bad_rate": round(float(y_og[m15].mean()), 4) if m15.any() else None,
+                }
+
     # 发布包目录统一携带租户 ID 前缀（如 t9_<version> / t8_9_200_<version>）
     release_dir = profile.tmp_root / "release" / profile.scoped_dir_name(version)
     release_dir.mkdir(parents=True, exist_ok=True)
     out_meta = dict(meta)
     out_meta["model_version"] = version
+    if grouped_thresholds_meta is not None:
+        out_meta["grouped_thresholds"] = grouped_thresholds_meta
     (release_dir / "model_meta.json").write_text(
         json.dumps(out_meta, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -667,6 +720,8 @@ def release_multidomain_on_locked_oot(
     }
     if rules_oot_summary is not None:
         report["rules_oot_summary"] = rules_oot_summary
+    if oot_grouped_thresholds_eval is not None:
+        report["oot_grouped_thresholds_eval"] = oot_grouped_thresholds_eval
     (release_dir / "release_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
