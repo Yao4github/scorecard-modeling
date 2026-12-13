@@ -25,6 +25,7 @@
 9. **模型进展与 A/B 台账索引**：全量模型版本演进、Locked OOT 指标、Shadow/Canary 灰度与线上监控进展统一记录于 [model-progress-and-ab-testing.md](../scorecard-ng/docs/model-progress-and-ab-testing.md)；每次 `release-oot` 发版或 `monitor-daily` / `monitor-vintage` 巡检后须同步更新。
 10. **新版本模型命名强校验门禁**：`sc-model release-oot` 在解封 OOT 与校验 Trace 之前强制校验 `--version` 符合 `<country>_<tenant_tag>_<card>_<scene>_v<major>.<minor>.<patch>`（总长度 `<= 48`，国别、`tenant_tag` 严格升序及 `anchor_type` 与 Profile 完全匹配，如 `ng_t9_a_credit_v2.0.0`、`ng_t9_fraud_pre_v1.0.0`）；不合规一律阻断发版（[version_naming.py](./src/sc_modeling/release/version_naming.py)）。
 11. **跨模块字典契约显式校验与真实产物断言红线**：跨模块消费结构化字典（如 `audit_rulebook` → `critic_gate`、`evaluate_rulebook_on_oot` → `oot_release`）严禁凭记忆使用 `.get(key, [])` / `.get(key)` 静默兜底未对齐键名（否则会将 `WARN/BLOCK` 吞成空列表或产出 `null` 字段）；修改链路或新增子命令后，除合成单测外必须在 `SC_MODEL_OUTPUT_ROOT=tmp/<isolated>` 隔离目录执行真实数据 E2E 冒烟并逐键核验落盘 JSON（关键指标非 `null`、告警详情非空、无运行期对象或自嵌套冗余键），验证完毕清理临时目录。
+12. **PIT 时间分辨率、稳态起点与跨表 `1267` 避坑指引**：编写/排查 `*_transforms.py`、`spine.sql` 或监控取数时，遵循 [scorecard-pit-engineering](./.agents/skills/scorecard-pit-engineering/SKILL.md)（禁 `astype("int64") // 1e9` 改用 `total_seconds()`、遇早期埋点断崖须在 `spine.sql` 锚定稳态起点、跨表 `bvn_no` 监控查库采用分表读取 + 内存 PIT 二分匹配）。
 
 ---
 
