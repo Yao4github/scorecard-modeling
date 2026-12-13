@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -600,67 +601,217 @@ def fetch_shadow_vintage_bundle(
         params["until"] = until
 
     if entity_key == "user_id":
-        bvn_select = ""
-        shadow_join_cond = "s2.user_id = oa.user_id"
-    else:
-        bvn_select = "            oa.bvn_no AS bvn_no,\n"
-        shadow_join_cond = "s2.bvn_no = oa.bvn_no"
+        sql = f"""
+            SELECT
+                oa.id AS order_id,
+                oa.tenant_id AS tenant_id,
+                oa.user_id AS user_id,
+                oa.create_time AS order_create_time,
+                oa.loan_time AS loan_time,
+                oa.first_must_refund_time AS first_must_refund_time,
+                oa.overdue_days AS overdue_days,
+                sl.primary_model AS primary_model,
+                sl.primary_score AS primary_score,
+                sl.primary_prob AS primary_prob,
+                sl.shadow_model AS shadow_model,
+                sl.shadow_score AS shadow_score,
+                sl.shadow_prob AS shadow_prob,
+                sl.create_time AS shadow_score_time,
+                uia.gad_source AS gad_source
+            FROM {order_table} AS oa
+            INNER JOIN {shadow_table} AS sl
+                ON sl.id = (
+                    SELECT s2.id
+                    FROM {shadow_table} AS s2
+                    WHERE s2.tenant_id = oa.tenant_id
+                      AND s2.user_id = oa.user_id
+                      AND s2.shadow_model = %(shadow_model)s
+                      AND s2.create_time <= oa.create_time
+                    ORDER BY s2.create_time DESC, s2.id DESC
+                    LIMIT 1
+                )
+            LEFT JOIN {attr_table} AS uia
+                ON uia.id = (
+                    SELECT u2.id
+                    FROM {attr_table} AS u2
+                    WHERE u2.tenant_id = oa.tenant_id
+                      AND u2.user_id = oa.user_id
+                      AND u2.create_time < oa.create_time
+                    ORDER BY u2.create_time DESC, u2.id DESC
+                    LIMIT 1
+                )
+            WHERE oa.tenant_id IN ({tid_in})
+              AND oa.is_usernew = %(order_is_usernew)s
+              AND oa.loan_time IS NOT NULL{since_clause}
+            ORDER BY oa.create_time ASC, oa.id ASC
+        """
 
-    sql = f"""
+        own_conn = conn is None
+        db_conn = _open_read_only_connection(profile, env=env) if own_conn else conn
+        try:
+            with db_conn.cursor() as cur:
+                rows = _execute_ro(cur, sql, params, "shadow_vintage_join")
+        finally:
+            if own_conn:
+                db_conn.close()
+
+        return pd.DataFrame(rows)
+
+    # bvn_no 路径：由于 rcp_risk_score_shadow_log.bvn_no 与 order_apply.bvn_no 排序规则可能不同
+    # （如 utf8mb4_unicode_ci vs utf8mb4_general_ci），拆为两段单表只读查询并在 Python 中执行严格 PIT 匹配
+    shadow_params: dict[str, Any] = {"shadow_model": version}
+    shadow_tid_in = _build_in_clause("tid", tenant_ids, shadow_params)
+    shadow_until_clause = ""
+    if until:
+        shadow_until_clause = " AND create_time < %(until)s"
+        shadow_params["until"] = until
+
+    shadow_logs_sql = f"""
         SELECT
-            oa.id AS order_id,
-            oa.tenant_id AS tenant_id,
-            oa.user_id AS user_id,
-{bvn_select}            oa.create_time AS order_create_time,
-            oa.loan_time AS loan_time,
-            oa.first_must_refund_time AS first_must_refund_time,
-            oa.overdue_days AS overdue_days,
-            sl.primary_model AS primary_model,
-            sl.primary_score AS primary_score,
-            sl.primary_prob AS primary_prob,
-            sl.shadow_model AS shadow_model,
-            sl.shadow_score AS shadow_score,
-            sl.shadow_prob AS shadow_prob,
-            sl.create_time AS shadow_score_time,
-            uia.gad_source AS gad_source
-        FROM {order_table} AS oa
-        INNER JOIN {shadow_table} AS sl
-            ON sl.id = (
-                SELECT s2.id
-                FROM {shadow_table} AS s2
-                WHERE s2.tenant_id = oa.tenant_id
-                  AND {shadow_join_cond}
-                  AND s2.shadow_model = %(shadow_model)s
-                  AND s2.create_time <= oa.create_time
-                ORDER BY s2.create_time DESC, s2.id DESC
-                LIMIT 1
-            )
-        LEFT JOIN {attr_table} AS uia
-            ON uia.id = (
-                SELECT u2.id
-                FROM {attr_table} AS u2
-                WHERE u2.tenant_id = oa.tenant_id
-                  AND u2.user_id = oa.user_id
-                  AND u2.create_time < oa.create_time
-                ORDER BY u2.create_time DESC, u2.id DESC
-                LIMIT 1
-            )
-        WHERE oa.tenant_id IN ({tid_in})
-          AND oa.is_usernew = %(order_is_usernew)s
-          AND oa.loan_time IS NOT NULL{since_clause}
-        ORDER BY oa.create_time ASC, oa.id ASC
+            id,
+            tenant_id,
+            user_id,
+            bvn_no,
+            primary_model,
+            primary_score,
+            primary_prob,
+            shadow_model,
+            shadow_score,
+            shadow_prob,
+            create_time
+        FROM {shadow_table}
+        WHERE tenant_id IN ({shadow_tid_in})
+          AND shadow_model = %(shadow_model)s
+          AND bvn_no IS NOT NULL{shadow_until_clause}
+        ORDER BY create_time ASC, id ASC
     """
 
     own_conn = conn is None
     db_conn = _open_read_only_connection(profile, env=env) if own_conn else conn
     try:
         with db_conn.cursor() as cur:
-            rows = _execute_ro(cur, sql, params, "shadow_vintage_join")
+            # Step 1: 先拉取候选模型全量有效影子打分日志；无记录则无需回查 order_apply 大表
+            shadow_rows = _execute_ro(cur, shadow_logs_sql, shadow_params, "shadow_vintage_logs")
+            if not shadow_rows:
+                return pd.DataFrame()
+
+            # Step 2: 计算有效订单扫描下界 max(since, min_shadow_create_time)，防止无意义扫描历史旧单
+            parsed_shadow_times = [
+                pd.to_datetime(r.get("create_time"))
+                for r in shadow_rows
+                if r.get("create_time") is not None
+            ]
+            parsed_shadow_times = [ts for ts in parsed_shadow_times if pd.notna(ts)]
+            if not parsed_shadow_times:
+                return pd.DataFrame()
+            min_shadow_ts = min(parsed_shadow_times)
+
+            effective_since_ts = min_shadow_ts
+            if since:
+                since_ts = pd.to_datetime(since)
+                if pd.notna(since_ts) and since_ts > effective_since_ts:
+                    effective_since_ts = since_ts
+
+            order_params: dict[str, Any] = {
+                "order_is_usernew": order_is_usernew,
+                "effective_since": effective_since_ts.to_pydatetime().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            order_tid_in = _build_in_clause("tid", tenant_ids, order_params)
+            order_until_clause = ""
+            if until:
+                order_until_clause = " AND oa.create_time < %(until)s"
+                order_params["until"] = until
+
+            orders_sql = f"""
+                SELECT
+                    oa.id AS order_id,
+                    oa.tenant_id AS tenant_id,
+                    oa.user_id AS user_id,
+                    oa.bvn_no AS bvn_no,
+                    oa.create_time AS order_create_time,
+                    oa.loan_time AS loan_time,
+                    oa.first_must_refund_time AS first_must_refund_time,
+                    oa.overdue_days AS overdue_days,
+                    uia.gad_source AS gad_source
+                FROM {order_table} AS oa
+                LEFT JOIN {attr_table} AS uia
+                    ON uia.id = (
+                        SELECT u2.id
+                        FROM {attr_table} AS u2
+                        WHERE u2.tenant_id = oa.tenant_id
+                          AND u2.user_id = oa.user_id
+                          AND u2.create_time < oa.create_time
+                        ORDER BY u2.create_time DESC, u2.id DESC
+                        LIMIT 1
+                    )
+                WHERE oa.tenant_id IN ({order_tid_in})
+                  AND oa.is_usernew = %(order_is_usernew)s
+                  AND oa.loan_time IS NOT NULL
+                  AND oa.bvn_no IS NOT NULL
+                  AND oa.create_time >= %(effective_since)s{order_until_clause}
+                ORDER BY oa.create_time ASC, oa.id ASC
+            """
+            order_rows = _execute_ro(cur, orders_sql, order_params, "shadow_vintage_orders")
     finally:
         if own_conn:
             db_conn.close()
 
-    df = pd.DataFrame(rows)
+    if not order_rows:
+        return pd.DataFrame()
+
+    # Step 3: 内存按 (tenant_id, bvn_no) 建有序时间索引，对每笔放款单严格选取 create_time <= order_create_time 最新影子打分
+    shadow_buckets: dict[tuple[int, str], list[tuple[pd.Timestamp, int, dict[str, Any]]]] = {}
+    for srow in shadow_rows:
+        bvn_clean = str(srow.get("bvn_no") or "").strip()
+        s_ts = pd.to_datetime(srow.get("create_time"))
+        if not bvn_clean or pd.isna(s_ts) or srow.get("tenant_id") is None:
+            continue
+        key = (int(srow["tenant_id"]), bvn_clean)
+        sid = int(srow["id"]) if srow.get("id") is not None else 0
+        shadow_buckets.setdefault(key, []).append((s_ts, sid, srow))
+
+    shadow_times_index: dict[tuple[int, str], list[pd.Timestamp]] = {}
+    for key, bucket in shadow_buckets.items():
+        bucket.sort(key=lambda item: (item[0], item[1]))
+        shadow_times_index[key] = [item[0] for item in bucket]
+
+    joined_rows: list[dict[str, Any]] = []
+    for orow in order_rows:
+        bvn_clean = str(orow.get("bvn_no") or "").strip()
+        o_ts = pd.to_datetime(orow.get("order_create_time"))
+        if not bvn_clean or pd.isna(o_ts) or orow.get("tenant_id") is None:
+            continue
+        key = (int(orow["tenant_id"]), bvn_clean)
+        bucket = shadow_buckets.get(key)
+        if not bucket:
+            continue
+        ts_list = shadow_times_index[key]
+        pos = bisect_right(ts_list, o_ts) - 1
+        if pos < 0:
+            continue
+        matched_shadow = bucket[pos][2]
+        joined_rows.append(
+            {
+                "order_id": orow.get("order_id"),
+                "tenant_id": orow.get("tenant_id"),
+                "user_id": orow.get("user_id"),
+                "bvn_no": orow.get("bvn_no"),
+                "order_create_time": orow.get("order_create_time"),
+                "loan_time": orow.get("loan_time"),
+                "first_must_refund_time": orow.get("first_must_refund_time"),
+                "overdue_days": orow.get("overdue_days"),
+                "primary_model": matched_shadow.get("primary_model"),
+                "primary_score": matched_shadow.get("primary_score"),
+                "primary_prob": matched_shadow.get("primary_prob"),
+                "shadow_model": matched_shadow.get("shadow_model"),
+                "shadow_score": matched_shadow.get("shadow_score"),
+                "shadow_prob": matched_shadow.get("shadow_prob"),
+                "shadow_score_time": matched_shadow.get("create_time"),
+                "gad_source": orow.get("gad_source"),
+            }
+        )
+
+    df = pd.DataFrame(joined_rows)
     if not df.empty and "bvn_no" in df.columns:
         df["bvn_masked"] = df["bvn_no"].map(mask_bvn)
         df = df.drop(columns=["bvn_no"])
