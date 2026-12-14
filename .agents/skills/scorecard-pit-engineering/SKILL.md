@@ -2,8 +2,9 @@
 name: scorecard-pit-engineering
 description: >-
   Use when authoring or debugging PIT SQL spines, Parquet/SQL timestamp transforms,
-  or cross-table monitoring queries in scorecard-modeling to avoid Pandas 2.0
-  datetime64[us] thousand-second skew, early coverage cliffs, and MySQL 1267 errors.
+  entity graph aggregations, or cross-table monitoring queries in scorecard-modeling to
+  avoid Pandas 2.0 datetime64[us] thousand-second skew, early coverage cliffs, MySQL 1267
+  errors, multi-tenant user_id graph dilution, NetEase storage unit skew, and unindexed lookups.
 ---
 
 # PIT 特征工程与跨表查询避坑指南
@@ -37,3 +38,28 @@ description: >-
 
 - **缺陷机制**：`rcp_risk_score_shadow_log.bvn_no` 与 `order_apply.bvn_no` / `rcp_crc_report.bvn_number` 等表存在字符集排序规则差异，直接跨表 `JOIN` 会触发 MySQL `1267` 错误；而强行包裹函数转化又可能使索引失效。
 - **唯一合规写法**：在监控/评估取数层（参考 [data_loader.py](../../../src/sc_modeling/monitor/data_loader.py) `fetch_shadow_vintage_bundle`）拆分为**两段单表只读查询**（各自命中单表索引），回到 Python 内存按实体键执行基于时间序的 **PIT 二分匹配**（并附带对应单测，参考 [test_monitor_bvn_vintage.py](../../../tests/test_monitor_bvn_vintage.py)）。
+
+---
+
+## 4. 多马甲租户集群设备/实体图谱必须按自然人去重
+
+- **缺陷机制**：UG 马甲集群（`tenant_id in (85, 89, 90, 91, 92)`）或 NG 多租户下，同一自然人跨租户会生成多个 `user_id`。若设备图谱仅按 `other.user_id <> current.user_id` 计数，会将“同人跨租户复借好客”与“一机多 NIN/BVN 黑产母机”混在一起，在下游多号规则切点后严重稀释 Lift 并引发跨月方向不稳定。
+- **唯一合规写法**：
+  1. 设备/实体关联图谱统一按**自然人证件号**严格 PIT 聚合：`COUNT(DISTINCT other_nin)`（排除当前 `order_apply.id_card` / `bvn_no`，无证件回退 `CONCAT('UID_', other.user_id)`，严格 `other.create_time < anchor_time`）；
+  2. 将“同设备同自然人多账号数”与“同设备不同自然人历史在逾数（`other_has_overdue`）”拆为独立特征列，避免误杀跨租户良客。
+
+---
+
+## 5. NetEase 物理存储单位核验红线（防 1024x Train-Serve Skew）
+
+- **缺陷机制**：生产库 `netease_device_risk_check_result.mem_total` 原生单位为 **Bytes**（`/ 1024^2` 得 MB），而 `netease_device_risk_check_result.sd_total` 原生单位为 **KB**（`/ 1024^2` 得 **GB**，`4.7~937 GB`），`netease_device_risk_check_result.up_time` 为 **秒**（`/ 3600` 得小时）。若共用统一 `_parse_storage_mb` 转换函数，会将 GB 级数值误标为 `_mb`，引发下游 `scorecard-ng` 1024 倍特征漂移。
+- **唯一合规写法**：解析新数值字段前必须抽检生产样本分位数确认原生量级，拆分为独立单位函数（`_parse_mem_mb` / `_parse_sd_gb`），确保特征后缀（`_mb` / `_gb` / `_hours` / `_sec`）与实际物理单位 100% 一致并配单元测试。
+
+---
+
+## 6. 线上图谱/关联查询索引前置门禁与占位表剥离
+
+- **缺陷机制**：离线高 IV 图谱列若在线上缺少二级索引（如生产 `user_extra` 114 万行中 `user_extra.gaid` 与 `user_extra.reg_device_token` 均无索引，`EXPLAIN type=ALL` 单点查询 `> 10s`），上线即引发超时雪崩；而 `netease_device_risk_check_result.device_id` 已有 `idx_device_id`（`< 2ms`）且覆盖绝大多数团伙母机。
+- **操作准则**：
+  1. 任何拟入模的跨行/跨账号关联查询，进入特征工程前必须先在生产只读库执行 `SHOW INDEX` + `EXPLAIN` 实测：有索引直查列归 **Tier-1**，无索引列一律归 **Tier-2**（须先在 `XYCLoan/db/scripts/` 补建幂等二级索引后才允许线上启用）；
+  2. `release-oot` 通用模板生成的 `online_sql_contract.json` 与 `lineage_delta.md` 对未显式映射的域可能回落写出占位表（如 UG 中 `device_risk_record`、`user_wallet_acgetmsisdnkycinfo`），对接 `scorecard-ng` 与登记血缘时必须以 `data/pit_sql/<card>/*.sql` 实际消费表为唯一真源并剔除占位表。

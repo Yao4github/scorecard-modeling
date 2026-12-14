@@ -150,3 +150,13 @@
   - 复贷提单 B 卡的离线 Spine、历史借还/跨租户共债 PIT SQL、线上 `scorecard-ng` ETL 与 `XYCLoan` Shadow 路由（`excludeLoanTypes: ["EXTENSION"]`）必须全链路统一排除 `COALESCE(order_apply.loan_type, 'NORMAL') = 'EXTENSION'`；
   - `order_extra` 仅 `order_extra.ip_address / wifi_address / order_devicetoken / app_package` 为不可变提单环境快照，上述机审/贷后覆写列必须全量加入 `forbidden_feature_columns`；
   - 新建生产 Profile 须同步检查并补齐 `src/sc_modeling/loop/model_loop.py`（`_load_loop_frame`）与 `src/sc_modeling/critic/oot_release.py`（`uses_loop_transforms`）的对称分支；多轮配方收敛定稿后、运行 `critic-check` / `release-oot` 前，必须同步更新 `profiles/<card>.yaml` 的 `candidate.recipe_path` 并复跑 `pit-lint`。
+
+## 19. UG 授信前置实证禁表/口径清单与并发抽数 SQL 契约对齐红线（`ug_t89_90_91_fraud_pre_v1.0.0`）
+- **反模式表现**：
+  1. **误用 `order_apply.is_first = 1` 替代 `order_apply.is_usernew = 1`**：UG 租户 `89/90/91` 存在大量首申被拒后重申放款订单（`is_usernew = 1 AND is_first = 0`），直接用 `is_first = 1` 会遗漏真实首贷样本；
+  2. **盲目复用 NG 埋点表或凭经验直觉接入授信后表/黑产标签**：`device_risk_record` / `device_risk_detail` / `device_app_feature` 在 UG 全租户当前为 `0` 行；`user_emergent_contact_info`（`< anchor_time` 仅 `0.4%–1.4%`）与 `user_wallet_account`（同秒竞态 `4.6%–7.2%`）属授信后/竞态落库；`user_wallet_acgetmsisdnkycinfo` 已于 `2025-12-27` 停更淘汰；`user_extra.reg_device` 是终端类型枚举（`4`=Android 占 `99.98%`）而非设备 ID；`user_device_update_log` / `user_app_instance_id_update_log` 自 `2026-03` 起新客首绑会插 1 条记录；`netease_device_risk_check_result.hit_infos` 中 `adb调试`/`通用Root`/`wifi代理` 坏账率低于均值；
+  3. **并发加速抽数脚本与原生 `data/pit_sql/*.sql` 输出列脱节**：临时加速脚本多派生的关键列（如 `other_has_overdue`、`pit_has_settled_repay`、`wallet_match_source`）未回写原生 SQL，导致标准 `sc-model extract` 走 `_select_allowlist` 补 `NaN` 后 `fillna(0.0)` 静默清零核心特征与规则。
+- **硬规矩**：
+  - UG 首贷主干 Spine 必须严格采用 `order_apply.is_usernew = 1`（禁用 `order_apply.is_first = 1`）；
+  - UG `credit_granting` V1 严禁引用 `device_risk_record*`、`user_emergent_contact_info`、`user_wallet_account`、`user_wallet_acgetmsisdnkycinfo`；换机/重装必须以记录数 `>= 2` 判定；`hit_infos` 仅 `未插入SIM卡`/`开启VPN`/`改机工具`/`开发者模式` 实证呈正向风险，严禁凭经验盲拒；
+  - 凡使用并发/分表脚本加速抽数，额外派生的全部列必须同步补全至 `data/pit_sql/<card>/*.sql` 并在单元测试中验证“原生 PIT SQL 字段结构 → `*_transforms.py` 输出”完全一致。
