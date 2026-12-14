@@ -288,7 +288,7 @@ monitor:
   order_is_usernew: 1
   enable_ng_crc_replay: false
   rollout_env_prefix: UG_T89_90_91_A_ORDER
-  rollout_salt: ug_t89_90_91_a_order_salt_2026
+  rollout_salt: ug_a_order_salt_2026
   shadow_log_table: rcp_risk_score_shadow_log
   primary_score_table: rcp_risk_score
   credit_result_table: rcp_product_credit
