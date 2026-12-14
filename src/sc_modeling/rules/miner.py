@@ -226,6 +226,22 @@ def _build_lineage_lookup(meta: dict[str, Any], profile: CardProfile) -> dict[st
                     lookup[str(fname)] = cols
         except Exception:
             pass
+    elif profile.card_id == "ug_a_order":
+        try:
+            from features.ug_a_order_transforms import FEATURE_LINEAGE as UG_A_ORDER_LINEAGE
+
+            for fname, raw_lin in UG_A_ORDER_LINEAGE.items():
+                if fname in lookup:
+                    continue
+                cols = tuple(
+                    part.strip()
+                    for part in str(raw_lin).split(",")
+                    if "." in part.strip() and len(part.strip().split(".")) == 2
+                )
+                if cols:
+                    lookup[str(fname)] = cols
+        except Exception:
+            pass
     elif profile.country.upper() == "NG":
         try:
             from features.ng_pre_fraud_transforms import FEATURE_LINEAGE as PF_LINEAGE

@@ -1,0 +1,151 @@
+# UG 租户 89/90/91（Yeloan）首贷提单审批 A 卡 V1 特征配方（Dev 消融与稳定性精简版 r2）
+# 目标模型版本：ug_t89_90_91_a_order_v1.0.0（anchor=order_approval T_order, >=2026-05-01, target=FPD15+）
+# 精简原则（严格基于 Dev 样本稳定性与消融收益，零 OOT 窥探）：
+# 1. 剔除方向反转/近常数/高共线特征（|corr|>=0.85 仅留代表元），剔除高 PSI 特征（如 d7_loc_distinct_h3_cnt PSI=0.73）；
+# 2. 融合提单转化增量、活体/钱包、静态 MoMo 三要素交叉核验（零连续流水）、NetEase 设备环境与图谱、稳态 GPS 城市与行政区 WoE、跨租户已结清；
+# 3. 非单调 U/V 型与时段周期特征显式设 monotone_constraint: 0。
+
+recipe_id: ug_a_order_v1
+country: UG
+tenant_ids:
+  - 89
+  - 90
+  - 91
+anchor_type: order_approval
+description: >-
+  乌干达租户 89/90/91（Yeloan）首贷提单审批 A 卡 V1 稳健融合配方（r3 Visual Critic 收口版：22 维 = 19 数值 + 3 折内 WoE）。
+  根据 r2 Visual Critic 审图意见：剔除受 Android 8-bit(255)/12-bit(4095) 制式混杂倒 U 型冲突特征 `d1_nd_screen_bright`
+  及低区分度分段噪声 `order_hour`，并将轻度微拱的 `d1_nd_up_time_hours` 解耦为 `monotone_constraint: 0`。
+  全量特征在 Dev 前后半段 Spearman 方向一致、覆盖率月度最大断崖 <= 0.09、早晚 PSI < 0.08。
+
+numeric_features:
+  # D1: 提单转化增量
+  - name: log_credit_to_order_min
+    cn_name: 授信至提单间隔对数
+    lineage: rcp_product_credit.create_time, order_apply.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: credit_limit
+    cn_name: 最新有效授信额度(UGX)
+    lineage: rcp_product_credit.credit_limit
+    risk_direction: "+"
+    monotone_constraint: 0
+  - name: apply_loan_amount
+    cn_name: 当笔申请借款本金(UGX)
+    lineage: order_apply.loan_amount
+    risk_direction: "+"
+    monotone_constraint: 0
+
+  # D2: 活体与收款手机钱包
+  - name: liveness_succ_dur_sec
+    cn_name: 最近一次活体成功耗时(秒)
+    lineage: user_liveness_log.liveness_start_time, user_liveness_log.liveness_success_time
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: wallet_is_airtel
+    cn_name: 收款钱包是否Airtel
+    lineage: user_wallet_account.network
+    risk_direction: "+"
+    monotone_constraint: 1
+
+  # D3: 静态 MoMo 三要素交叉核验（零连续金额/笔数）
+  - name: xv_momo_identity_conflict
+    cn_name: MoMo与申请手机号或NIN存在交叉冲突
+    lineage: radar_dt_phill_customer_202411.kyc_msisdn, radar_dt_phill_customer_202411.kyc_id_num, order_apply.id_card, order_apply.user_phone
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: xv_momo_phone_nin_consistent
+    cn_name: MoMo手机号反查NIN与申请NIN一致
+    lineage: radar_dt_phill_customer_202411.kyc_msisdn, radar_dt_phill_customer_202411.kyc_id_num, order_apply.id_card
+    risk_direction: "-"
+    monotone_constraint: -1
+
+  # D4 + D5 + D6: NetEase 设备指纹、跨自然人图谱与换机重装
+  - name: d1g_nd_dev_prior_diff_nin_cnt
+    cn_name: 同设备历史关联不同自然人数
+    lineage: netease_device_risk_check_result.device_id, user_info.id_card
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: d1_nd_mem_total_mb
+    cn_name: 设备总内存(MB)
+    lineage: netease_device_risk_check_result.mem_total
+    risk_direction: "-"
+    monotone_constraint: 0
+  - name: d1_nd_sd_total_gb
+    cn_name: 设备总存储(GB)
+    lineage: netease_device_risk_check_result.sd_total
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d1_nd_up_time_hours
+    cn_name: 设备本次开机时长(小时)
+    lineage: netease_device_risk_check_result.up_time
+    risk_direction: "-"
+    monotone_constraint: 0
+  - name: d1_nd_lock_to_up_ratio
+    cn_name: 锁屏时长/开机时长比
+    lineage: netease_device_risk_check_result.lock_time, netease_device_risk_check_result.up_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d1_nd_hit_vpn
+    cn_name: NetEase命中开启VPN
+    lineage: netease_device_risk_check_result.hit_infos
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: d2_log_secs_since_last_swap
+    cn_name: 距上次设备变更秒数对数
+    lineage: user_device_update_log.create_time, order_apply.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d2_extra_reinstall_cnt
+    cn_name: 超额重装次数(reinstall-1)
+    lineage: user_app_instance_id_update_log.id
+    risk_direction: "-"
+    monotone_constraint: 0
+
+  # D7 + D8 + D9: 注册画像、稳态城市轨迹与跨租户共债
+  - name: d3_log_reg_to_order_sec
+    cn_name: 注册至提单耗时对数
+    lineage: user_info.create_time, order_apply.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d4_is_young_male
+    cn_name: 26岁以下年轻男性标志
+    lineage: user_info.gender, user_info.birthday
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: d7_loc_distinct_city_cnt
+    cn_name: 提单前定位覆盖城市数
+    lineage: user_location_record.locality
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d5_co_settled_cnt
+    cn_name: 他租户历史已结清放款数
+    lineage: order_apply.id_card, order_repay.status, order_repay.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+
+woe_categorical_features:
+  - name: woe_cat_admin_area
+    raw_col: cat_admin_area
+    cn_name: 定位行政区(AdminArea)WoE
+    lineage: user_location_record.admin_area
+    smoothing: 30.0
+    min_count: 30
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: woe_cat_utm_source
+    raw_col: cat_utm_source
+    cn_name: 安装归因UTM来源WoE
+    lineage: user_install_attribution.utm_source
+    smoothing: 30.0
+    min_count: 30
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: woe_cat_nd_phone_brand
+    raw_col: cat_nd_phone_brand
+    cn_name: 手机品牌WoE
+    lineage: netease_device_risk_check_result.phone_brand
+    smoothing: 30.0
+    min_count: 30
+    risk_direction: "+"
+    monotone_constraint: 1

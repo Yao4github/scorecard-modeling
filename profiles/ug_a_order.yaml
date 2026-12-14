@@ -1,0 +1,318 @@
+# UG（乌干达 / Yeloan）租户 89/90/91 首贷提单审批卡 Profile 配置
+# 模型版本契约：ug_t89_90_91_a_order_v1.0.0（国别=UG，货币=UGX，锚点=order_approval T_order，极性=bad_is_1）
+# 核心口径（2026-12-14 拍板锁定）：
+# 1. 适用租户：89, 90, 91（跨租户共债查询 85/89/90/91/92），is_new = 1 且排除 EXTENSION 展期单；
+# 2. 稳态起点：>= 2026-05-01（允许纳入 user_location_record 71.8%–79.5%，零 2026-04 断崖）；
+# 3. 严格剔除：face_compare_record（100% 滞后 +12s）、user_wallet_acgetmsisdnkycinfo（已停更）、
+#    user_liveness_log.launch/receive/end/update_time（35%–54% 晚于 T_order）、user_info.score 等老分及全部 NG 表；
+# 4. radar_dt_phill_customer_202411 严禁入模任何 MoMo/GSM 连续金额/次数，仅用于盲区切片与手机号/证件号/姓名三要素交叉验证。
+
+card_id: ug_a_order
+description: "Uganda Tenants 89/90/91 (Yeloan) First-Loan Order-Approval A-Card V1 Profile (anchor=order_approval T_order, >=2026-05-01, DPD>=15)"
+country: UG
+currency: UGX
+anchor_type: order_approval
+routing_scene: ug_t89_90_91_a_order
+natural_person_col: order_apply.id_card
+tenant_ids:
+  - 89
+  - 90
+  - 91
+is_new: 1
+database: uganda_db
+
+champion:
+  version: none
+  meta_path: tmp/no_champion.json
+  target_polarity: bad_is_1
+
+candidate:
+  target_polarity: bad_is_1
+  transforms_module: features/ug_a_order_transforms.py
+  registry_path: features/ug_feature_registry.json
+  recipe_path: features/recipes/ug_a_order_v1.yaml
+  pit_sql_path: data/pit_sql/ug_a_order/spine.sql
+  default_dataset_path: tmp/datasets/prod/ug_a_order/modeling_table.parquet
+  default_multidomain_dir: tmp/datasets/prod/ug_a_order
+  enriched_catalog_path: profiles/catalog_ug_a_prod_enriched.json
+
+schema_contract:
+  order_id_col: order_apply.id
+  entity_id_col: order_apply.id_card
+  anchor_time_col: order_apply.create_time
+  due_date_col: order_apply.first_must_refund_time
+  overdue_days_col: order_apply.overdue_days
+  label_col: label_bad
+  dpd_threshold: 15
+  maturity_buffer_days: 15
+
+# 允许消费的 16 张 Tier-1 已有索引 UG 表
+allowed_tables:
+  - order_apply
+  - order_extra
+  - order_repay
+  - rcp_product_credit
+  - user_liveness_log
+  - user_wallet_account
+  - user_emergent_contact_info
+  - netease_device_risk_check_result
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - user_location_record
+  - user_info
+  - user_extra
+  - user_loan_info
+  - user_install_attribution
+  - radar_dt_phill_customer_202411
+
+# 锚点滞后/停更/UG 全空禁表（严禁入模）
+anchor_forbidden_tables:
+  - face_compare_record
+  - user_wallet_acgetmsisdnkycinfo
+  - device_risk_record
+  - device_risk_detail
+  - device_app_feature
+
+# 跨国（NG 专有）与原地覆写禁用表
+forbidden_tables:
+  - rcp_crc_risk_control_features
+  - rcp_crc_report
+  - rcp_fcr_credit_report
+  - rcp_fcr_credit_account_summary
+  - rcp_fcr_guarantor_count
+  - user_mono_account
+  - user_bank_statement_transaction
+  - radar_bvn_info_v2
+  - user_bvn_bank_check
+  - user_bvn_modify_info
+  - user_bank_info
+  - user_phone_device
+  - user_features
+  - risk_all_result_kyc
+
+# 严格封禁覆写、贷后、滞后、零方差与上游老分列（全部 <表名>.<字段名>）
+forbidden_feature_columns:
+  - order_apply.is_first
+  - order_apply.history_repay_count
+  - order_apply.status
+  - order_apply.overdue_days
+  - order_apply.overdue_interest
+  - order_apply.overdue_service_fee
+  - order_apply.refund_amount
+  - order_apply.last_refund_time
+  - order_apply.coupon_amount
+  - order_apply.reduce_amount
+  - order_apply.sign_amount
+  - order_apply.extension_amount
+  - order_apply.extension_time
+  - order_apply.reject_time
+  - order_apply.machine_review_time
+  - order_apply.personnel_review_time
+  - order_apply.liveness_score
+  - order_apply.liveness_result
+  - order_apply.fr_result
+  - order_apply.fr_similarity
+  - order_apply.product_period
+  - order_apply.update_time
+  - order_extra.approve_dispatch_status
+  - order_extra.approve_id
+  - order_extra.approve_name
+  - order_extra.approve_dispatch_time
+  - order_extra.machine_check_status
+  - order_extra.delayed_payment
+  - order_extra.last_lending_id
+  - order_extra.contract_path
+  - order_extra.update_time
+  - user_liveness_log.launch_order_apply_time
+  - user_liveness_log.receive_order_apply_time
+  - user_liveness_log.order_apply_end_time
+  - user_liveness_log.update_time
+  - user_info.score
+  - user_info.is_scored
+  - user_info.modify_count
+  - user_info.selfie_status
+  - user_info.pic_status
+  - user_info.nin_review_status
+  - user_info.work_review_status
+  - user_info.edu_review_status
+  - user_info.employment_type
+  - user_info.monthly_expenses
+  - user_info.industry
+  - user_info.years_of_employment
+  - user_extra.credit_score
+  - user_extra.risk_score
+  - user_extra.user_credit_score
+  - user_extra.last_login_device
+  - user_extra.last_login_device_token
+  - user_extra.last_login_wifi_address
+  - user_extra.last_login_ip
+
+pit_rules:
+  detail_tables:
+    - order_extra
+    - order_repay
+    - rcp_product_credit
+    - user_liveness_log
+    - user_wallet_account
+    - user_emergent_contact_info
+    - netease_device_risk_check_result
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - user_location_record
+    - user_loan_info
+    - user_install_attribution
+    - radar_dt_phill_customer_202411
+  device_tables:
+    - netease_device_risk_check_result
+  anchor_forbidden_columns: []
+  forbidden_string_literals_with_device_risk:
+    - ORDER_SUCCESS
+
+domains:
+  spine:
+    sql_path: data/pit_sql/ug_a_order/spine.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "UG 租户 89/90/91 首贷提单审批主干（>=2026-05-01，排除 EXTENSION，成熟 FPD15）"
+  eval_labels:
+    sql_path: data/pit_sql/ug_a_order/domain_eval_labels.sql
+    tier: Analysis-Only
+    join_key: order_id
+    granularity: one_to_one
+    allow_post_loan_attribution: true
+    description: "仅评估用 FPD1/FPD7/FPD15/FPD30 与放款元数据（严禁进入特征）"
+  order_behavior:
+    sql_path: data/pit_sql/ug_a_order/domain_order_behavior.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "授信额度与速率、当笔 order_extra 静态环境、历史未放款/被拒申请次数（<= T_order）"
+  liveness_wallet_contact:
+    sql_path: data/pit_sql/ug_a_order/domain_liveness_wallet_contact.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "字段级 PIT 活体行为、100% 覆盖的收款钱包与紧急联系人（<= T_order）"
+  momo_cross_verify:
+    sql_path: data/pit_sql/ug_a_order/domain_momo_cross_verify.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "仅限盲区切片与手机号/NIN/姓名三要素交叉验证的静态 MoMo KYC 核验（< DATE(T_order)，禁连续流水）"
+  netease_device:
+    sql_path: data/pit_sql/ug_a_order/domain_netease_device.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "截至 T_order 最新不可变 NetEase 设备指纹与环境风险标签快照"
+  device_graph:
+    sql_path: data/pit_sql/ug_a_order/domain_device_graph.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "严格 < T_order 同 NetEase device_id 关联跨自然人(NIN)与同自然人风险图谱"
+  device_history:
+    sql_path: data/pit_sql/ug_a_order/domain_device_history.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "截至 T_order 换机（全窗及授信后换机）、重装（>=2口径）与不可变注册环境"
+  kyc_attribution:
+    sql_path: data/pit_sql/ug_a_order/domain_kyc_attribution.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "静态 KYC 基本信息、user_loan_info 申报与安装归因漏斗（<= T_order）"
+  location:
+    sql_path: data/pit_sql/ug_a_order/domain_location.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "T_order 前 30 天 user_location_record 定位与 H3 轨迹（2026-05+ 稳态覆盖）"
+  co_debt:
+    sql_path: data/pit_sql/ug_a_order/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "严格 < T_order 跨 UG 租户(85/89/90/91/92)同 NIN 共债与 order_repay(status=80) 结清轨迹"
+
+cv_protocol:
+  n_time_folds: 3
+  meta_val_ratio: 0.10
+  oot_ratio: 0.15
+  enforce_entity_isolation: false
+  min_positive_folds: 2
+  delta_ks_threshold: 0.003
+  delta_auc_threshold: 0.001
+  max_single_fold_drop: 0.005
+
+quality_gates:
+  max_missing_rate: 0.95
+  max_abs_corr: 0.95
+  warn_psi: 0.15
+  max_psi: 0.25
+  min_iv: 0.02
+
+score_scaling:
+  method: PDO_Formula
+  base_score: 600
+  pdo: 50
+  score_min: 300
+  score_max: 850
+  cutoffs: [0.30, 0.38, 0.45, 0.52, 0.60]
+
+rule_mining:
+  max_monthly_coverage_drop: 0.20
+  max_coverage_cliff_pp: 20.0
+  min_hit_count_dev: 25
+  min_hit_rate_dev: 0.003
+  min_reject_lift_dev: 1.25
+  max_reject_hit_rate_dev: 0.15
+  max_rescue_bad_rate_ratio: 0.85
+  min_consistent_folds: 2
+  jaccard_dedup_threshold: 0.70
+
+stop_conditions:
+  max_feature_rounds: 25
+  max_model_rounds: 15
+  patience: 5
+  same_error_limit: 3
+  max_candidates_per_round: 3
+
+monitor:
+  monitor_tenant_ids: [89, 90, 91]
+  online_primary_model: none
+  entity_key: user_id
+  shadow_is_new_values: [1]
+  order_is_usernew: 1
+  enable_ng_crc_replay: false
+  rollout_env_prefix: UG_T89_90_91_A_ORDER
+  rollout_salt: ug_t89_90_91_a_order_salt_2026
+  shadow_log_table: rcp_risk_score_shadow_log
+  primary_score_table: rcp_risk_score
+  credit_result_table: rcp_product_credit
+  order_table: order_apply
+  default_challenger_version: ug_t89_90_91_a_order_v1.0.0
+  daily_thresholds:
+    min_shadow_coverage_green: 0.98
+    min_shadow_coverage_yellow: 0.95
+    max_latency_p99_ms_green: 300.0
+    max_latency_p99_ms_yellow: 500.0
+    max_null_or_const_rate_green: 0.005
+    max_null_or_const_rate_red: 0.02
+    max_score_psi_green: 0.10
+    max_score_psi_red: 0.25
+    max_feature_csi_yellow: 0.15
+    max_feature_csi_red: 0.25
+    max_missing_delta_yellow: 0.10
+    max_parity_prob_diff: 0.0001
+  vintage_thresholds:
+    horizons: [1, 7, 15]
+    primary_promotion_horizons: [7, 15]
+    min_mature_samples: 300
+    min_ks_lift_vs_champion: 0.01
+    max_ks_drop_vs_champion: -0.01
+    swap_cutoff_quantile: 0.80
+    max_calibration_gap: 0.08
+    canary_target_pct: 20
