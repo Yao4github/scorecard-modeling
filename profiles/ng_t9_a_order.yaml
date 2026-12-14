@@ -215,6 +215,9 @@ monitor:
   primary_score_table: rcp_risk_score
   credit_result_table: rcp_product_credit
   order_table: order_apply
+  # 首贷提单 A 卡为 16 维多域特征且无现役主模型，禁用仅适用于 10 维授信 A 卡的逐行 CRC 抽样重放
+  online_primary_model: none
+  enable_ng_crc_replay: false
   # 离线发版默认挑战者版本升级为 ng_t9_a_order_v1.1.0
   default_challenger_version: ng_t9_a_order_v1.1.0
   daily_thresholds:

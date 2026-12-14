@@ -287,8 +287,8 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
     else:
         entity_key = "bvn_no"
 
-    # 仅 NG 首贷 A 卡开启基于 BVN 的 CRC 底层表 Online Parity 重放；
-    # 前置反欺诈 (ng_pre_fraud)、UG 与 B 卡严禁回查 CRC / bvn_no，并支持 monitor.enable_ng_crc_replay 显式覆盖
+    # 仅 NG 首贷授信 A 卡（anchor_type=credit_granting 且非前置反欺诈）默认开启基于 BVN 的 10 维 CRC 底层表 Online Parity 重放；
+    # 提单审批 (order_approval)、Mono 复核、前置反欺诈 (ng_pre_fraud)、UG 与 B 卡禁止误触发该串行回查，并支持 monitor.enable_ng_crc_replay 显式覆盖
     if mon_cfg.get("enable_ng_crc_replay") is not None:
         enable_ng_crc_replay = bool(mon_cfg.get("enable_ng_crc_replay"))
     else:
@@ -296,6 +296,7 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
         enable_ng_crc_replay = (
             profile.country.upper() == "NG"
             and int(profile.is_new) == 1
+            and str(profile.anchor_type).strip().lower() == "credit_granting"
             and routing_scene != "ng_pre_fraud"
         )
     # 兼容外部老模型历史上未落库 rcp_risk_score.model（值为 NULL 或空串）且历史上仅单一主模型的卡种（如 UG 首贷 ug_momo_v1）
