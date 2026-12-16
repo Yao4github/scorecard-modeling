@@ -138,6 +138,55 @@ def test_suggest_example_version_for_key_profiles() -> None:
     assert suggest_example_version(load_profile("ug_b_adjust")) == "ug_t89_90_91_b_adjust_v1.0.0"
 
 
+def test_post_loan_collect_scene_and_cross_anchor_gates() -> None:
+    """验证贷后催收 C 卡 (`post_loan_collect` / `collect`) 命名放行与跨锚点拦截。"""
+    base_profile = load_profile("ng_a_credit")
+
+    # Step 1: 构造 NG 贷后催收 C 卡临时 Profile 并验证通过与示例生成
+    ng_collect_profile = replace(
+        base_profile,
+        card_id="ng_t9_c_collect",
+        raw={
+            **base_profile.raw,
+            "card_id": "ng_t9_c_collect",
+            "country": "NG",
+            "anchor_type": "post_loan_collect",
+            "tenant_ids": [9],
+        },
+    )
+    ng_res = validate_model_version_name("ng_t9_c_collect_v1.0.0", ng_collect_profile)
+    assert ng_res["passed"] is True, f"Unexpected violations: {ng_res['violations']}"
+    assert ng_res["parsed"] is not None
+    assert ng_res["parsed"]["card"] == "c"
+    assert ng_res["parsed"]["scene"] == "collect"
+    assert suggest_example_version(ng_collect_profile) == "ng_t9_c_collect_v1.0.0"
+
+    # Step 2: 构造 UG 贷后催收 C 卡临时 Profile 并验证通过与示例生成
+    ug_collect_profile = replace(
+        base_profile,
+        card_id="ug_t89_90_91_c_collect",
+        raw={
+            **base_profile.raw,
+            "card_id": "ug_t89_90_91_c_collect",
+            "country": "UG",
+            "anchor_type": "post_loan_collect",
+            "tenant_ids": [89, 90, 91],
+        },
+    )
+    ug_res = validate_model_version_name("ug_t89_90_91_c_collect_v1.0.0", ug_collect_profile)
+    assert ug_res["passed"] is True, f"Unexpected violations: {ug_res['violations']}"
+    assert suggest_example_version(ug_collect_profile) == "ug_t89_90_91_c_collect_v1.0.0"
+
+    # Step 3: 跨锚点交叉拦截验证（post_loan_collect 拒 order；credit_granting 拒 collect）
+    bad_scene_for_collect = validate_model_version_name("ng_t9_c_order_v1.0.0", ng_collect_profile)
+    assert bad_scene_for_collect["passed"] is False
+    assert any("anchor_type" in msg for msg in bad_scene_for_collect["violations"])
+
+    bad_collect_for_credit = validate_model_version_name("ng_t9_a_collect_v1.0.0", base_profile)
+    assert bad_collect_for_credit["passed"] is False
+    assert any("anchor_type" in msg for msg in bad_collect_for_credit["violations"])
+
+
 def test_release_oot_cli_and_python_api_enforce_version_naming(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

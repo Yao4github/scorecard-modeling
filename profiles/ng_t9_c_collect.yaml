@@ -1,0 +1,233 @@
+card_id: ng_t9_c_collect
+description: "Nigeria Tenant 9 (E4moni) Post-Loan Collection S1 C-Card v1.0 (anchor=post_loan_collect T_dpd1, full loaned pool is_usernew IN (1,2), label=unpaid_7d)"
+country: NG
+currency: NGN
+anchor_type: post_loan_collect
+routing_scene: ng_t9_c_collect
+natural_person_col: order_apply.bvn_no
+tenant_ids:
+  - 9
+is_new: -1
+database: uganda_db
+
+champion:
+  version: none
+  meta_path: ../scorecard-ng/app/algorithm/ng_t9_c_collect_champion_none/model_meta.json
+  target_polarity: bad_is_1
+
+candidate:
+  target_polarity: bad_is_1
+  transforms_module: features/ng_t9_c_collect_transforms.py
+  registry_path: features/ng_t9_c_collect_feature_registry.json
+  recipe_path: features/recipes/ng_t9_c_collect_v1_0.yaml
+  pit_sql_path: data/pit_sql/ng_t9_c_collect/spine.sql
+  default_dataset_path: tmp/datasets/prod/ng_t9_c_collect/modeling_table.parquet
+  default_multidomain_dir: tmp/datasets/prod/ng_t9_c_collect
+  enriched_catalog_path: profiles/catalog_ng_t9_c_collect_enriched.json
+
+schema_contract:
+  order_id_col: order_apply.id
+  entity_id_col: order_apply.bvn_no
+  anchor_time_col: order_apply.first_must_refund_time
+  due_date_col: order_apply.first_must_refund_time
+  overdue_days_col: order_apply.overdue_days
+  label_col: label_bad
+  dpd_threshold: 8
+  maturity_buffer_days: 7
+
+allowed_tables:
+  - order_apply
+  - order_repay
+  - collection_dispatch
+  - collection_record
+  - collection_reduce
+  - order_extra
+  - rcp_product_credit
+  - netease_device_risk_check_result
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - user_info
+  - user_extra
+  - user_install_attribution
+  - radar_bvn_info_v2
+  - user_bank_info
+
+anchor_forbidden_tables:
+  - fcm_push_log
+  - rcp_crc_risk_control_features
+  - rcp_crc_report
+  - user_location_record
+  - user_mono_account
+  - user_bank_statement_transaction
+  - device_risk_record
+  - device_risk_detail
+  - device_app_feature
+  - order_extension_transaction
+  - log_app_operation
+  - account_grab_call_log
+  - collection
+
+forbidden_tables:
+  - radar_dt_phill_customer
+  - radar_dt_phill_customer_202411
+  - user_wallet_account
+  - user_wallet_acgetmsisdnkycinfo
+  - risk_all_result_kyc
+  - user_features
+  - user_phone_device
+
+forbidden_feature_columns:
+  - order_apply.history_repay_count
+  - order_apply.status
+  - order_apply.overdue_days
+  - order_apply.overdue_interest
+  - order_apply.refund_amount
+  - order_apply.coupon_amount
+  - order_apply.reduce_amount
+  - order_apply.extension_amount
+  - order_apply.extension_time
+  - order_apply.reject_time
+  - order_apply.machine_review_time
+  - order_apply.personnel_review_time
+  - order_apply.liveness_score
+  - collection_dispatch.current_collection_amount
+  - collection_dispatch.outflow_time
+  - collection_dispatch.last_refund_time
+  - user_info.score
+  - user_info.is_scored
+  - user_extra.last_login_device
+  - user_extra.last_login_device_token
+  - user_extra.last_login_wifi_address
+  - user_extra.last_login_ip
+
+pit_rules:
+  detail_tables:
+    - order_repay
+    - collection_dispatch
+    - collection_record
+    - collection_reduce
+    - order_extra
+    - rcp_product_credit
+    - netease_device_risk_check_result
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - user_install_attribution
+    - radar_bvn_info_v2
+    - user_bank_info
+  device_tables:
+    - netease_device_risk_check_result
+  anchor_forbidden_columns: []
+  forbidden_string_literals_with_device_risk: []
+
+domains:
+  spine:
+    sql_path: data/pit_sql/ng_t9_c_collect/spine.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NG Tenant 9 steady-state S1 overdue pool at T_dpd1 (>=2026-04-01, mature >=7d unpaid_7d label)"
+  eval_labels:
+    sql_path: data/pit_sql/ng_t9_c_collect/domain_eval_labels.sql
+    tier: Analysis-Only
+    join_key: order_id
+    granularity: one_to_one
+    allow_post_loan_attribution: true
+    description: "Evaluation-only unpaid_3d/7d/14d/30d, any_pay_7d, paid_ratio_7d & is_usernew (NEVER enter features)"
+  s0_collection:
+    sql_path: data/pit_sql/ng_t9_c_collect/domain_s0_collection.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Current order S0 collection_record & collection_dispatch strictly < T_dpd1"
+  curr_repay:
+    sql_path: data/pit_sql/ng_t9_c_collect/domain_curr_repay.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Current order order_repay attempts (status 71/77 etc.) strictly < T_dpd1"
+  reloan_history:
+    sql_path: data/pit_sql/ng_t9_c_collect/domain_reloan_history.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "In-tenant prior orders, S1 self-cure & collection/reduce history strictly < T_dpd1"
+  co_debt:
+    sql_path: data/pit_sql/ng_t9_c_collect/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Cross-tenant (8, 200) BVN co-debt orders strictly < T_dpd1"
+  device_behavior:
+    sql_path: data/pit_sql/ng_t9_c_collect/domain_device_behavior.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NetEase device snapshot + cross-BVN overdue graph + post-loan device swap & app reinstall <= T_dpd1"
+  profile_static:
+    sql_path: data/pit_sql/ng_t9_c_collect/domain_profile_static.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Credit limit, bank withhold status, static user_info, immutable user_extra, attribution & radar_bvn <= T_dpd1"
+
+cv_protocol:
+  n_time_folds: 3
+  meta_val_ratio: 0.10
+  oot_ratio: 0.15
+  enforce_entity_isolation: false
+  min_positive_folds: 2
+  delta_ks_threshold: 0.003
+  delta_auc_threshold: 0.001
+  max_single_fold_drop: 0.005
+
+quality_gates:
+  max_missing_rate: 0.95
+  max_abs_corr: 0.95
+  warn_psi: 0.15
+  max_psi: 0.25
+  min_iv: 0.02
+
+score_scaling:
+  method: PDO_Formula
+  base_score: 600
+  pdo: 50
+  score_min: 300
+  score_max: 850
+  cutoffs: [0.55, 0.65, 0.75, 0.85, 0.92]
+
+stop_conditions:
+  max_feature_rounds: 25
+  max_model_rounds: 15
+  patience: 5
+  same_error_limit: 3
+  max_candidates_per_round: 3
+
+monitor:
+  shadow_log_table: rcp_risk_score_shadow_log
+  primary_score_table: rcp_risk_score
+  credit_result_table: rcp_product_credit
+  order_table: order_apply
+  shadow_is_new_values: [1, 2]
+  default_challenger_version: ng_t9_c_collect_v1.0.0
+  daily_thresholds:
+    min_shadow_coverage_green: 0.98
+    min_shadow_coverage_yellow: 0.95
+    max_latency_p99_ms_green: 300.0
+    max_latency_p99_ms_yellow: 500.0
+    max_null_or_const_rate_green: 0.005
+    max_null_or_const_rate_red: 0.02
+    max_score_psi_green: 0.10
+    max_score_psi_red: 0.25
+    max_feature_csi_yellow: 0.15
+    max_feature_csi_red: 0.25
+    max_missing_delta_yellow: 0.10
+    max_parity_prob_diff: 0.0001
+  vintage_thresholds:
+    horizons: [3, 7, 14]
+    primary_promotion_horizons: [7]
+    min_mature_samples: 300
+    min_ks_lift_vs_champion: 0.01
+    max_ks_drop_vs_champion: -0.01
+    swap_cutoff_quantile: 0.80
+    max_calibration_gap: 0.08
+    canary_target_pct: 20

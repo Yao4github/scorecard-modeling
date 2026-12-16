@@ -21,7 +21,7 @@ MAX_MODEL_VERSION_LENGTH = 48
 
 ALLOWED_COUNTRIES: tuple[str, ...] = ("ng", "ug")
 ALLOWED_CARDS: tuple[str, ...] = ("a", "b", "fraud", "c")
-ALLOWED_SCENES: tuple[str, ...] = ("credit", "adjust", "order", "mono", "pre")
+ALLOWED_SCENES: tuple[str, ...] = ("credit", "adjust", "order", "mono", "pre", "collect")
 
 # 业务锚点与允许的 <scene> 强映射表，防止把下单卡或调额卡误打上授信场景名。
 ANCHOR_ALLOWED_SCENES: dict[str, tuple[str, ...]] = {
@@ -29,6 +29,7 @@ ANCHOR_ALLOWED_SCENES: dict[str, tuple[str, ...]] = {
     "settlement_adjust": ("adjust",),
     "order_approval": ("order",),
     "mono_review": ("mono",),
+    "post_loan_collect": ("collect",),
 }
 
 # 标准版本命名正则：仅允许小写字母、数字、下划线与点号，禁止前导零与实验性后缀。
@@ -36,7 +37,7 @@ MODEL_VERSION_REGEX_STR = (
     r"^(?P<country>[a-z]{2})_"
     r"(?P<tenant_tag>t(?:[0-9]+(?:_[0-9]+)*|_all))_"
     r"(?P<card>a|b|fraud|c)_"
-    r"(?P<scene>credit|adjust|order|mono|pre)_"
+    r"(?P<scene>credit|adjust|order|mono|pre|collect)_"
     r"v(?P<major>0|[1-9][0-9]*)\.(?P<minor>0|[1-9][0-9]*)\.(?P<patch>0|[1-9][0-9]*)$"
 )
 MODEL_VERSION_PATTERN = re.compile(MODEL_VERSION_REGEX_STR)
@@ -58,6 +59,8 @@ def suggest_example_version(profile: CardProfile) -> str:
         scene = "order"
     elif anchor == "mono_review":
         scene = "mono"
+    elif anchor == "post_loan_collect":
+        scene = "collect"
     elif anchor == "credit_granting" and "pre_fraud" in card_id_lower:
         scene = "pre"
     else:
@@ -66,6 +69,8 @@ def suggest_example_version(profile: CardProfile) -> str:
     # Step 2: 依据 card_id 与 is_new 推导标准 <card>
     if "pre_fraud" in card_id_lower or "fraud" in card_id_lower:
         card = "fraud"
+    elif anchor == "post_loan_collect" or "_c_" in card_id_lower or card_id_lower.endswith("_c") or "collect" in card_id_lower:
+        card = "c"
     elif profile.is_new in (0, 2) or any(tok in card_id_lower for tok in ("_b", "order_b", "order_card", "adjust")):
         card = "b"
     else:
