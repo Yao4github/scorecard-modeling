@@ -1,10 +1,10 @@
 # UG（乌干达 / Yeloan）租户 89/90/91 首贷前置反欺诈模型 Profile 配置
-# 模型版本契约：ug_t89_90_91_fraud_pre_v1.0.0（国别=UG，货币=UGX，锚点=credit_granting，极性=bad_is_1）
+# 模型版本契约：ug_t89_90_91_fraud_pre_v2.0.0（国别=UG，货币=UGX，锚点=credit_granting，极性=bad_is_1）
 # 严格国别隔离：零 NG 表/字段；严格双锚点隔离：零活体/人脸/紧急联系人/授信后钱包/ORDER_SUCCESS；
-# V1 零依赖 UG 全空表（device_risk_record/device_risk_detail/device_app_feature）。
+# 零依赖 UG 全空表（device_risk_record/device_risk_detail/device_app_feature）。
 
 card_id: ug_pre_fraud
-description: "Uganda Tenants 89/90/91 (Yeloan) First-Loan Pre-Credit Anti-Fraud V1 Profile (anchor=credit_granting, >=2026-04-01, DPD>=15)"
+description: "Uganda Tenants 89/90/91 (Yeloan) First-Loan Pre-Credit Anti-Fraud V2 Profile (anchor=credit_granting, >=2026-04-01, DPD>=15)"
 country: UG
 currency: UGX
 anchor_type: credit_granting
@@ -27,7 +27,7 @@ candidate:
   target_polarity: bad_is_1
   transforms_module: features/ug_pre_fraud_transforms.py
   registry_path: features/ug_feature_registry.json
-  recipe_path: features/recipes/ug_pre_fraud_v1.yaml
+  recipe_path: features/recipes/ug_pre_fraud_v2.yaml
   pit_sql_path: data/pit_sql/ug_pre_fraud/spine.sql
   default_dataset_path: tmp/datasets/prod/ug_pre_fraud/modeling_table.parquet
   default_multidomain_dir: tmp/datasets/prod/ug_pre_fraud
@@ -252,4 +252,4 @@ monitor:
   primary_score_table: rcp_risk_score
   credit_result_table: rcp_product_credit
   order_table: order_apply
-  default_challenger_version: ug_t89_90_91_fraud_pre_v1.0.0
+  default_challenger_version: ug_t89_90_91_fraud_pre_v2.0.0

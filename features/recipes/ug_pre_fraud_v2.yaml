@@ -1,0 +1,117 @@
+# UG 租户 89/90/91（Yeloan）首贷前置反欺诈 V2 特征配方（真 credit_granting 锚点重训定稿）
+# 目标模型版本：ug_t89_90_91_fraud_pre_v2.0.0（anchor=credit_granting, country=UG, currency=UGX, target=FPD15+）
+# 相比 V1 唯一核心修正：
+# 1. 修复离线抽数 anchor_time 静默退化为 order_apply.create_time 的缓存错配 Bug，全量对齐真授信锚点 rcp_product_credit.create_time；
+# 2. 修正 d2_log_secs_since_last_swap 血缘为 user_device_update_log.create_time, rcp_product_credit.create_time；
+# 3. 100% 沿用线上 scorecard-ng 已上线 6 表 Tier-1A 索引 ETL 的 15 维特征契约（零后端/ETL 改动，同锚点原地替换 V1）。
+# 4. 经真锚点 Dev-Only 体检验证：3 个时间间隔特征在 5 分位分箱中均呈严格单调递减（越仓促违约率越高）且早晚跨期同向，保持 monotone_constraint: -1。
+
+recipe_id: ug_pre_fraud_v2
+country: UG
+tenant_ids:
+  - 89
+  - 90
+  - 91
+anchor_type: credit_granting
+description: >-
+  乌干达租户 89/90/91（Yeloan）首贷前置反欺诈 V2 常青配方（15 维：14 数值 + 1 手机品牌 WoE）。
+  严格对齐 rcp_product_credit.create_time 真授信锚点，消除 V1 离线抽数退化引起的跨锚点漂移；
+  100% 兼容线上 scorecard-ng 6 表 Tier-1A 索引 ETL。
+
+numeric_features:
+  # D1G: Tier-1 NetEase 设备图谱（按不同自然人 NIN 去噪，与 A 卡 V2 100% 正交；历史他单严格 < anchor_time）
+  - name: d1g_nd_dev_prior_diff_nin_overdue_cnt
+    cn_name: 同设备关联不同自然人当前在逾人数
+    lineage: netease_device_risk_check_result.device_id, user_info.id_card, order_apply.id_card, order_repay.status
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: d1g_nd_dev_prior_same_nin_user_cnt
+    cn_name: 同设备历史关联同自然人跨租户账号数
+    lineage: netease_device_risk_check_result.device_id, user_info.id_card
+    risk_direction: "-"
+    monotone_constraint: -1
+  # D1: NetEase 网络代理与设备硬件环境（mem_total 原生 Bytes -> MB；sd_total 原生 KB -> GB）
+  - name: d1_nd_hit_vpn
+    cn_name: NetEase命中开启VPN
+    lineage: netease_device_risk_check_result.hit_infos
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: d1_nd_mem_total_mb
+    cn_name: 设备总内存(MB)
+    lineage: netease_device_risk_check_result.mem_total
+    risk_direction: "-"
+    monotone_constraint: 0
+  - name: d1_nd_sd_total_gb
+    cn_name: 设备总存储(GB)
+    lineage: netease_device_risk_check_result.sd_total
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d1_nd_up_time_hours
+    cn_name: 设备本次开机时长(小时)
+    lineage: netease_device_risk_check_result.up_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d1_nd_log_nd_to_credit_sec
+    cn_name: NetEase上报至授信间隔对数
+    lineage: netease_device_risk_check_result.create_time, rcp_product_credit.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d1_nd_reg_to_nd_log_sec
+    cn_name: 注册至NetEase上报间隔对数
+    lineage: user_info.create_time, netease_device_risk_check_result.create_time
+    risk_direction: "-"
+    monotone_constraint: 0
+  # D2: 设备变更历史（修正血缘为授信锚点 rcp_product_credit.create_time）
+  - name: d2_log_secs_since_last_swap
+    cn_name: 距上次设备变更秒数对数
+    lineage: user_device_update_log.create_time, rcp_product_credit.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  # D3: 申请漏斗速度与投放归因异常
+  - name: d3_log_reg_to_credit_sec
+    cn_name: 注册至授信耗时对数
+    lineage: user_info.create_time, rcp_product_credit.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+  - name: d3_is_google_play_utm
+    cn_name: UTM来源是否为google-play
+    lineage: user_install_attribution.utm_source
+    risk_direction: "+"
+    monotone_constraint: 1
+  - name: d3_click_to_install_sec
+    cn_name: 广告点击至安装耗时(秒)
+    lineage: user_install_attribution.click_timestamp, user_install_attribution.install_timestamp
+    risk_direction: "0"
+    monotone_constraint: 0
+  # D4: 申贷金额申报（高额尾箱呈轻微 U 型反弹，显式解耦单调约束为 0）
+  - name: d4_req_loan_amount
+    cn_name: 申请借款金额(UGX)
+    lineage: user_loan_info.loan_amount, user_info.loan_amount
+    risk_direction: "-"
+    monotone_constraint: 0
+  # D5: 跨 UG 租户(85/89/90/91/92)同 NIN 共债已结清护城河
+  - name: d5_co_settled_cnt
+    cn_name: 他租户历史已结清放款数
+    lineage: order_apply.id_card, order_repay.status, order_repay.create_time
+    risk_direction: "-"
+    monotone_constraint: -1
+
+woe_categorical_features:
+  - name: woe_cat_nd_phone_brand
+    raw_col: cat_nd_phone_brand
+    cn_name: 手机品牌WoE
+    lineage: netease_device_risk_check_result.phone_brand
+    smoothing: 30.0
+    min_count: 30
+    risk_direction: "+"
+    monotone_constraint: 1
+
+excluded_tables_and_columns:
+  - "device_risk_record.* / device_risk_detail.* / device_app_feature.* (UG 全部租户当前 0 行，归属未来大版本)"
+  - "user_extra.gaid / user_extra.reg_device_token 跨账号聚合 (无二级索引全表扫 >10s)"
+  - "user_emergent_contact_info.* / user_wallet_account.* / user_wallet_acgetmsisdnkycinfo.* (授信后落库或已停更)"
+  - "user_phone_device.* / user_extra.last_login_* / user_info.modify_count / *_review_status / user_info.employment_type (原地覆写泄漏)"
+  - "user_location_record.* (覆盖率断崖)"
+  - "radar_dt_phill_customer_202411.* 连续金额面板 (避免与 A 卡重复并确保 no_data 盲区零退化)"
+  - "d1_nd_missing (树模型 TreeSHAP 占比 0.00% 死特征，保留于 feat_df 供硬拒规则 UG_PF_REJ_04 消费)"
+  - "rcp_crc_* / rcp_fcr_* / user_mono_* / radar_bvn_* / order_apply.bvn_no (严格 NG 国别隔离)"
