@@ -1,0 +1,232 @@
+recipe_id: ug_t89_90_91_c_collect_v1_0
+country: UG
+tenant_ids:
+- 89
+- 90
+- 91
+anchor_type: post_loan_collect
+description: Uganda Tenants 89/90/91 (Yeloan) Post-Loan Collection S1 C-Card v1.0
+  Recipe (strictly PIT < T_dpd1, is_usernew IN (1,2), label=unpaid_7d, cliff domains
+  fcm/location excluded, collinearity<0.85, PSI<=0.15, zero NG tables).
+selection_summary:
+  n_total_features: 24
+  n_numeric: 22
+  n_woe_categorical: 2
+  oot_locked_count: 1506
+  gam_cv_ks: 0.31028
+  gam_cv_auc: 0.69509
+  d2_cv_ks: 0.30548
+  d2_cv_auc: 0.69503
+  d2_mv_ks: 0.41972
+  d2_max_gain_share: 0.2511
+  d3_cv_ks: 0.31017
+  d3_cv_auc: 0.69376
+numeric_features:
+- name: is_usernew
+  cn_name: 新老客标识(1首贷/2复贷)
+  lineage: order_apply.is_usernew
+  coverage: 1.0
+  iv_dev: 0.265
+  psi_early_recent: 0.03698
+  within_tier_rho: 0.0
+  risk_direction: +
+  monotone_constraint: 0
+- name: loan_amount
+  cn_name: 当笔合同放款本金(UGX)
+  lineage: order_apply.loan_amount
+  coverage: 1.0
+  iv_dev: 0.19779
+  psi_early_recent: 0.01419
+  within_tier_rho: -0.06814
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: due_days_to_month_end
+  cn_name: 应还日距当月末天数
+  lineage: order_apply.first_must_refund_time
+  coverage: 1.0
+  iv_dev: 0.00301
+  psi_early_recent: 0.0181
+  within_tier_rho: 0.02049
+  risk_direction: +
+  monotone_constraint: 0
+- name: loan_hour
+  cn_name: 放款时刻小时(0-23)
+  lineage: order_apply.loan_time
+  coverage: 1.0
+  iv_dev: 0.03035
+  psi_early_recent: 0.01104
+  within_tier_rho: -0.01514
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: curr_part_pay_amt_ratio
+  cn_name: 当笔入催前部分还款占本金比
+  lineage: order_repay.repay_amount, order_apply.loan_amount
+  coverage: 1.0
+  iv_dev: 0.0
+  psi_early_recent: 0.0
+  within_tier_rho: -0.14868
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: s0_promise_active_cnt
+  cn_name: 当笔S0入催时仍在途承诺次数
+  lineage: collection_record.promise, collection_record.promise_time
+  coverage: 1.0
+  iv_dev: 0.02573
+  psi_early_recent: 0.0
+  within_tier_rho: -0.05961
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: s0_promise_broken_cnt
+  cn_name: 当笔S0入催前已违约承诺次数
+  lineage: collection_record.promise, collection_record.promise_time
+  coverage: 1.0
+  iv_dev: 0.00619
+  psi_early_recent: 0.00992
+  within_tier_rho: -0.0178
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: hist_settled_cnt
+  cn_name: 本租户历史已结清笔数
+  lineage: order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.33099
+  psi_early_recent: 0.01777
+  within_tier_rho: -0.10744
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: hist_max_dpd_days
+  cn_name: 本租户历史已结清最大逾期天数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 0.5738
+  iv_dev: 0.32298
+  psi_early_recent: 0.03816
+  within_tier_rho: -0.14298
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: hist_days_since_last_settle
+  cn_name: 距最近一笔结清间隔天数
+  lineage: order_apply.last_refund_time, order_apply.first_must_refund_time
+  coverage: 0.5738
+  iv_dev: 0.33241
+  psi_early_recent: 0.03962
+  within_tier_rho: -0.12799
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: loan_amt_vs_hist_max_ratio
+  cn_name: 当笔本金占历史最高本金比
+  lineage: order_apply.loan_amount
+  coverage: 0.5738
+  iv_dev: 0.31092
+  psi_early_recent: 0.13254
+  within_tier_rho: 0.1381
+  risk_direction: +
+  monotone_constraint: 0
+- name: hist_s1_cnt
+  cn_name: 历史曾进入S1逾期次数
+  lineage: order_apply.first_must_refund_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.1818
+  psi_early_recent: 0.00193
+  within_tier_rho: -0.09426
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: cross_settled_cnt
+  cn_name: 跨UG租户历史已结清笔数
+  lineage: order_apply.tenant_id, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.04507
+  psi_early_recent: 4.0e-05
+  within_tier_rho: -0.04392
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: cross_active_overdue_cnt
+  cn_name: 跨UG租户入催时刻并发在逾笔数
+  lineage: order_apply.tenant_id, order_apply.first_must_refund_time, order_apply.last_refund_time
+  coverage: 1.0
+  iv_dev: 0.0098
+  psi_early_recent: 0.00243
+  within_tier_rho: 0.04578
+  risk_direction: +
+  monotone_constraint: 1
+- name: wallet_is_mtn
+  cn_name: 收款钱包是否MTN MoMo
+  lineage: user_wallet_account.network
+  coverage: 1.0
+  iv_dev: 6.0e-05
+  psi_early_recent: 0.00245
+  within_tier_rho: -0.01144
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: ug_mom_log_turnover_3m
+  cn_name: 近3月MoMo对数总流水(log1p)
+  lineage: radar_dt_phill_customer_202411.mom_deposit_amt_3m, radar_dt_phill_customer_202411.mom_p2p_send_amt_3m,
+    radar_dt_phill_customer_202411.mom_p2p_received_amt_3m
+  coverage: 0.848
+  iv_dev: 0.11498
+  psi_early_recent: 0.00363
+  within_tier_rho: -0.10754
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ug_mom_p2p_send_amt_3m
+  cn_name: 近3月MoMoP2P转出总额(UGX)
+  lineage: radar_dt_phill_customer_202411.mom_p2p_send_amt_3m
+  coverage: 0.848
+  iv_dev: 0.11778
+  psi_early_recent: 0.0024
+  within_tier_rho: -0.10698
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ug_gsm_nta_amt_3m
+  cn_name: 近3月GSM话费消费总额(UGX)
+  lineage: radar_dt_phill_customer_202411.gsm_nta_amt_3m
+  coverage: 0.848
+  iv_dev: 0.10599
+  psi_early_recent: 0.00673
+  within_tier_rho: -0.0849
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ug_gsm_active_days_3m
+  cn_name: 近3月GSM在网活跃天数
+  lineage: radar_dt_phill_customer_202411.gsm_active_days_qty_3m
+  coverage: 0.848
+  iv_dev: 0.09284
+  psi_early_recent: 0.0045
+  within_tier_rho: -0.08796
+  risk_direction: '-'
+  monotone_constraint: -1
+- name: ug_gsm_nrd_age_years
+  cn_name: SIM卡入网账龄(年)
+  lineage: radar_dt_phill_customer_202411.gsm_nrd, order_apply.first_must_refund_time
+  coverage: 0.8406
+  iv_dev: 0.07954
+  psi_early_recent: 0.10734
+  within_tier_rho: -0.08099
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: total_app_reinstall_cnt
+  cn_name: 累计App重装次数
+  lineage: user_app_instance_id_update_log.id
+  coverage: 1.0
+  iv_dev: 0.06296
+  psi_early_recent: 0.00609
+  within_tier_rho: -0.02684
+  risk_direction: '-'
+  monotone_constraint: 0
+- name: liveness_attempt_cnt
+  cn_name: 累计活体检测发起次数
+  lineage: user_liveness_log.id
+  coverage: 1.0
+  iv_dev: 0.02193
+  psi_early_recent: 0.00407
+  within_tier_rho: 0.06028
+  risk_direction: +
+  monotone_constraint: 0
+woe_categorical_features:
+- name: woe_cat_nd_phone_brand
+  raw_col: cat_nd_phone_brand
+  cn_name: 设备手机品牌(折内WoE)
+  lineage: netease_device_risk_check_result.phone_brand
+- name: woe_cat_utm_source
+  raw_col: cat_utm_source
+  cn_name: 广告归因来源(折内WoE)
+  lineage: user_install_attribution.utm_source

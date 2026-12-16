@@ -1,0 +1,265 @@
+# UG（乌干达 / Yeloan）租户 89/90/91 贷后催收 S1 分案 C 卡 Profile 配置
+# 模型版本契约：ug_t89_90_91_c_collect_v1.0.0（国别=UG，货币=UGX，锚点=post_loan_collect T_dpd1，极性=bad_is_1）
+# 核心口径（Stage 1 探查锁定）：
+# 1. 适用租户：89, 90, 91（跨租户共债查询 85/89/90/91/92），is_usernew IN (1, 2) 全量合训（不去重 id_card），排除 EXTENSION 展期单；
+# 2. 锚点时刻：T_dpd1 = TIMESTAMP(DATE_ADD(DATE(order_apply.first_must_refund_time), INTERVAL 1 DAY))（早于 03:20 S1 自动派单 3h20m）；
+# 3. 稳态起点：>= 2026-05-01 且 < CURDATE() - 7 DAY（避开 2026-01~04 S0 零接通及早期特征不稳期）；
+# 4. 严格隔离：零 NG 表/字段；剔除 fcm_push_log（09 断崖）、user_location_record（v1.0 不引入防 5->12 月 +22pp 覆盖漂移）、
+#    order_extension_transaction / log_app_operation（0 行）、account_grab_call_log（无索引）及 user_liveness_log 后置列。
+
+card_id: ug_t89_90_91_c_collect
+description: "Uganda Tenants 89/90/91 (Yeloan) Post-Loan Collection S1 C-Card v1.0 (anchor=post_loan_collect T_dpd1, is_usernew IN (1,2), label=unpaid_7d, zero NG tables)"
+country: UG
+currency: UGX
+anchor_type: post_loan_collect
+routing_scene: ug_t89_90_91_c_collect
+natural_person_col: order_apply.id_card
+tenant_ids:
+  - 89
+  - 90
+  - 91
+is_new: -1
+database: uganda_db
+
+champion:
+  version: none
+  meta_path: ../scorecard-ng/app/algorithm/ug_t89_90_91_c_collect_champion_none/model_meta.json
+  target_polarity: bad_is_1
+
+candidate:
+  target_polarity: bad_is_1
+  transforms_module: features/ug_t89_90_91_c_collect_transforms.py
+  registry_path: features/ug_t89_90_91_c_collect_feature_registry.json
+  recipe_path: features/recipes/ug_t89_90_91_c_collect_v1_0.yaml
+  pit_sql_path: data/pit_sql/ug_t89_90_91_c_collect/spine.sql
+  default_dataset_path: tmp/datasets/prod/ug_t89_90_91_c_collect/modeling_table.parquet
+  default_multidomain_dir: tmp/datasets/prod/ug_t89_90_91_c_collect
+  enriched_catalog_path: profiles/catalog_ug_t89_90_91_c_collect_enriched.json
+
+schema_contract:
+  order_id_col: order_apply.id
+  entity_id_col: order_apply.id_card
+  anchor_time_col: order_apply.first_must_refund_time
+  due_date_col: order_apply.first_must_refund_time
+  overdue_days_col: order_apply.overdue_days
+  label_col: label_bad
+  dpd_threshold: 8
+  maturity_buffer_days: 7
+
+allowed_tables:
+  - order_apply
+  - order_repay
+  - collection_dispatch
+  - collection_record
+  - collection_reduce
+  - order_extra
+  - rcp_product_credit
+  - user_wallet_account
+  - radar_dt_phill_customer_202411
+  - netease_device_risk_check_result
+  - user_device_update_log
+  - user_app_instance_id_update_log
+  - user_liveness_log
+  - user_info
+  - user_extra
+  - user_install_attribution
+
+anchor_forbidden_tables:
+  - fcm_push_log
+  - user_location_record
+  - face_compare_record
+  - user_wallet_acgetmsisdnkycinfo
+  - device_risk_record
+  - device_risk_detail
+  - device_app_feature
+  - order_extension_transaction
+  - log_app_operation
+  - account_grab_call_log
+  - collection
+
+forbidden_tables:
+  - radar_bvn_info_v2
+  - user_bvn_bank_check
+  - user_bvn_modify_info
+  - user_bank_info
+  - rcp_crc_risk_control_features
+  - rcp_crc_report
+  - rcp_fcr_credit_report
+  - rcp_fcr_credit_account_summary
+  - rcp_fcr_guarantor_count
+  - user_mono_account
+  - user_bank_statement_transaction
+  - user_features
+  - user_phone_device
+  - risk_all_result_kyc
+
+forbidden_feature_columns:
+  - order_apply.history_repay_count
+  - order_apply.is_first
+  - order_apply.status
+  - order_apply.overdue_days
+  - order_apply.overdue_interest
+  - order_apply.overdue_service_fee
+  - order_apply.refund_amount
+  - order_apply.coupon_amount
+  - order_apply.reduce_amount
+  - order_apply.sign_amount
+  - order_apply.extension_amount
+  - order_apply.extension_time
+  - order_apply.reject_time
+  - order_apply.machine_review_time
+  - order_apply.personnel_review_time
+  - order_apply.liveness_score
+  - collection_dispatch.current_collection_amount
+  - collection_dispatch.outflow_time
+  - collection_dispatch.last_refund_time
+  - user_info.score
+  - user_info.is_scored
+  - user_liveness_log.launch_order_apply_time
+  - user_liveness_log.receive_order_apply_time
+  - user_liveness_log.order_apply_end_time
+  - user_liveness_log.update_time
+  - user_extra.last_login_device
+  - user_extra.last_login_device_token
+  - user_extra.last_login_wifi_address
+  - user_extra.last_login_ip
+
+pit_rules:
+  detail_tables:
+    - order_repay
+    - collection_dispatch
+    - collection_record
+    - collection_reduce
+    - order_extra
+    - rcp_product_credit
+    - user_wallet_account
+    - radar_dt_phill_customer_202411
+    - netease_device_risk_check_result
+    - user_device_update_log
+    - user_app_instance_id_update_log
+    - user_liveness_log
+    - user_install_attribution
+  device_tables:
+    - netease_device_risk_check_result
+  anchor_forbidden_columns: []
+  forbidden_string_literals_with_device_risk: []
+
+domains:
+  spine:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/spine.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "UG Tenants 89/90/91 steady-state S1 overdue pool at T_dpd1 (>=2026-05-01, mature >=7d unpaid_7d label)"
+  eval_labels:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_eval_labels.sql
+    tier: Analysis-Only
+    join_key: order_id
+    granularity: one_to_one
+    allow_post_loan_attribution: true
+    description: "Evaluation-only unpaid_3d/7d/14d/30d, any_pay_7d, paid_ratio_7d, is_usernew & tenant_id (NEVER enter features)"
+  s0_collection:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_s0_collection.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Current order S0 collection_record & collection_dispatch strictly < T_dpd1"
+  curr_repay:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_curr_repay.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Current order order_repay attempts (status 71/73/77 etc.) strictly < T_dpd1"
+  reloan_history:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_reloan_history.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Same-tenant prior orders, S1 self-cure & collection/reduce history strictly < T_dpd1"
+  co_debt:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_co_debt.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Cross-tenant (85,89,90,91,92 excluding current) id_card co-debt orders strictly < T_dpd1"
+  ug_wallet:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_ug_wallet.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "radar_dt_phill_customer_202411 (date_key < DATE(T_dpd1)) & user_wallet_account (<= T_dpd1)"
+  device_behavior:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_device_behavior.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NetEase device snapshot, device swap, app reinstall, order_extra & PIT liveness <= T_dpd1"
+  profile_static:
+    sql_path: data/pit_sql/ug_t89_90_91_c_collect/domain_profile_static.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Credit limit, static user_info, immutable user_extra & install attribution <= T_dpd1"
+
+cv_protocol:
+  n_time_folds: 3
+  meta_val_ratio: 0.10
+  oot_ratio: 0.15
+  enforce_entity_isolation: false
+  min_positive_folds: 2
+  delta_ks_threshold: 0.003
+  delta_auc_threshold: 0.001
+  max_single_fold_drop: 0.005
+
+quality_gates:
+  max_missing_rate: 0.95
+  max_abs_corr: 0.95
+  warn_psi: 0.15
+  max_psi: 0.25
+  min_iv: 0.02
+
+score_scaling:
+  method: PDO_Formula
+  base_score: 600
+  pdo: 50
+  score_min: 300
+  score_max: 850
+  cutoffs: [0.55, 0.65, 0.75, 0.85, 0.92]
+
+stop_conditions:
+  max_feature_rounds: 25
+  max_model_rounds: 15
+  patience: 5
+  same_error_limit: 3
+  max_candidates_per_round: 3
+
+monitor:
+  shadow_log_table: rcp_risk_score_shadow_log
+  primary_score_table: rcp_risk_score
+  credit_result_table: rcp_product_credit
+  order_table: order_apply
+  shadow_is_new_values: [1, 2]
+  default_challenger_version: ug_t89_90_91_c_collect_v1.0.0
+  rollout_salt: ug_t89_90_91_c_collect_salt_2026
+  daily_thresholds:
+    min_shadow_coverage_green: 0.98
+    min_shadow_coverage_yellow: 0.95
+    max_latency_p99_ms_green: 300.0
+    max_latency_p99_ms_yellow: 500.0
+    max_null_or_const_rate_green: 0.005
+    max_null_or_const_rate_red: 0.02
+    max_score_psi_green: 0.10
+    max_score_psi_red: 0.25
+    max_feature_csi_yellow: 0.15
+    max_feature_csi_red: 0.25
+    max_missing_delta_yellow: 0.10
+    max_parity_prob_diff: 0.0001
+  vintage_thresholds:
+    horizons: [3, 7, 14]
+    primary_promotion_horizons: [7]
+    min_mature_samples: 300
+    min_ks_lift_vs_champion: 0.01
+    max_ks_drop_vs_champion: -0.01
+    swap_cutoff_quantile: 0.80
+    max_calibration_gap: 0.08
+    canary_target_pct: 20
