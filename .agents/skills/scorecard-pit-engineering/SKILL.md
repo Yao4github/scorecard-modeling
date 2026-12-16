@@ -4,7 +4,7 @@ description: >-
   Use when authoring or debugging PIT SQL spines, Parquet/SQL timestamp transforms,
   entity graph aggregations, or cross-table monitoring queries in scorecard-modeling to
   avoid Pandas 2.0 datetime64[us] thousand-second skew, early coverage cliffs, MySQL 1267
-  errors, multi-tenant user_id graph dilution, NetEase storage unit skew, and unindexed lookups.
+  errors, multi-tenant user_id graph dilution, NetEase storage unit skew, unindexed lookups, and UG YoPayment status=77 multi-part settlement skew.
 ---
 
 # PIT 特征工程与跨表查询避坑指南
@@ -63,3 +63,12 @@ description: >-
 - **操作准则**：
   1. 任何拟入模的跨行/跨账号关联查询，进入特征工程前必须先在生产只读库执行 `SHOW INDEX` + `EXPLAIN` 实测：有索引直查列归 **Tier-1**，无索引列一律归 **Tier-2**（须先在 `XYCLoan/db/scripts/` 补建幂等二级索引后才允许线上启用）；
   2. `release-oot` 通用模板生成的 `online_sql_contract.json` 与 `lineage_delta.md` 对未显式映射的域可能回落写出占位表（如 UG 中 `device_risk_record`、`user_wallet_acgetmsisdnkycinfo`），对接 `scorecard-ng` 与登记血缘时必须以 `data/pit_sql/<card>/*.sql` 实际消费表为唯一真源并剔除占位表。
+
+---
+
+## 7. 乌干达（UG / YoPayment）分笔累加结清双通道口径红线
+
+- **缺陷机制**：UG 生产库存在大量 YoPayment 分笔还款结清订单（P0-4 UG S1 C 卡探查实测 **`681` 笔 / `6.8%`** 结清单靠多笔 `order_repay.status = 77` 累计金额达到 `>= order_apply.loan_amount` 结清，而全程无 `order_repay.status = 80` 终态行）。若离线 PIT SQL（`spine.sql` 候选与 `unpaid_7d` / 历史还款特征）或在线特征与候选过滤仅判断 `order_repay.status = 80`，会系统性漏计约 `7%` 已结清订单，造成假未回款/假逾期标签与 Train-Serve Skew。
+- **唯一合规写法**：
+  1. UG 结清判定与还清金额累计必须统一采用**双通道结清口径**：存在 `order_repay.status = 80` 终态行 **OR** 截断时刻前累计 `SUM(CASE WHEN order_repay.status = 77 THEN order_repay.repay_amount ELSE 0 END) >= order_apply.loan_amount`（与订单终态一致性实测达 **`99.98%`**）；
+  2. 离线 `data/pit_sql/ug_*/` 与在线 `scorecard-ng/app/core/etl.py`（及批量候选池筛选）的 UG 还款判断必须保持 100% 同源，且查 `order_repay` 统一按 `order_repay.order_no IN (...)` 走 `idx_order_no` 索引，严禁按无索引 `order_id` 关联或向 NG 逻辑混入 `status = 77`。
