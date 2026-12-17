@@ -28,11 +28,12 @@ SELECT
     uwa.network AS wallet_network,
     uwa.create_time AS wallet_bind_time
 FROM order_apply AS oa
+-- 禁止在索引列 radar_dt_phill_customer.kyc_msisdn 上套用 RIGHT() 函数，改用等值前缀拼接命中索引
 LEFT JOIN radar_dt_phill_customer AS rdp
     ON rdp.id = (
         SELECT rdp2.id
         FROM radar_dt_phill_customer AS rdp2
-        WHERE RIGHT(rdp2.kyc_msisdn, 9) = RIGHT(oa.user_phone, 9)
+        WHERE rdp2.kyc_msisdn = CONCAT('256', RIGHT(oa.user_phone, 9))
           AND rdp2.date_key < DATE(oa.create_time)
         ORDER BY rdp2.date_key DESC, rdp2.id DESC
         LIMIT 1

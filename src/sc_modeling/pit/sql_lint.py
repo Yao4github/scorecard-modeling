@@ -96,6 +96,110 @@ UG_FORBIDDEN_BVN_COLUMNS: set[str] = {
     "user_info.bvn_phone",
 }
 
+# 千万级大表清单：禁止在过滤条件中对同一大表跨多列使用 OR（易退化为全表扫描）
+LARGE_INDEXED_TABLES: set[str] = {
+    "radar_dt_phill_customer",
+    "radar_dt_phill_customer_202411",
+}
+
+# 千万级大表的核心二级索引列（<表名>.<字段名>）：禁止在过滤条件中对其套用函数导致索引失效
+LARGE_TABLE_INDEXED_KEYS: set[str] = {
+    "radar_dt_phill_customer.kyc_msisdn",
+    "radar_dt_phill_customer.kyc_id_num",
+    "radar_dt_phill_customer_202411.kyc_msisdn",
+    "radar_dt_phill_customer_202411.kyc_id_num",
+}
+
+
+def _iter_filter_subtrees(parsed: exp.Expression) -> list[exp.Expression]:
+    """收集 SQL 中的 WHERE 与 JOIN ON 条件子树，作为索引与 OR 规则扫描范围。"""
+    containers: list[exp.Expression] = list(parsed.find_all(exp.Where))
+    for join_node in parsed.find_all(exp.Join):
+        on_expr = join_node.args.get("on")
+        if on_expr is not None:
+            containers.append(on_expr)
+    return containers
+
+
+def _collect_large_table_or_violations(
+    parsed: exp.Expression,
+    alias_map: dict[str, str],
+) -> list[dict[str, str]]:
+    """检查 WHERE / JOIN ON 中的 OR 条件是否在同一大表上横跨多个不同字段。"""
+    found: list[dict[str, str]] = []
+    # 仅扫描 WHERE 与 JOIN ON 条件子树，避免误判 SELECT 列表等非过滤表达式
+    for container in _iter_filter_subtrees(parsed):
+        for or_node in container.find_all(exp.Or):
+            or_select = or_node.find_ancestor(exp.Select)
+            cols_by_table: dict[str, set[str]] = {}
+            for col in or_node.find_all(exp.Column):
+                # 仅统计当前 SELECT 作用域内的列，防止跨子查询边界误报
+                if col.find_ancestor(exp.Select) is not or_select:
+                    continue
+                canon = _canonical_col(col, alias_map)
+                if "." not in canon:
+                    continue
+                tbl_name, col_name = canon.split(".", 1)
+                if tbl_name in LARGE_INDEXED_TABLES:
+                    cols_by_table.setdefault(tbl_name, set()).add(col_name)
+
+            for tbl_name, col_names in sorted(cols_by_table.items()):
+                if len(col_names) >= 2:
+                    joined_cols = ", ".join(f"{tbl_name}.{c}" for c in sorted(col_names))
+                    found.append(
+                        {
+                            "rule": "UNINDEXED_LARGE_TABLE_OR",
+                            "detail": (
+                                f"Large table `{tbl_name}` uses multi-column OR ({joined_cols}) in WHERE/JOIN ON, "
+                                "which degrades index lookup to full table scan; split into COALESCE single-column "
+                                "subqueries or separate LEFT JOINs."
+                            ),
+                        }
+                    )
+    return found
+
+
+def _collect_indexed_column_func_violations(
+    parsed: exp.Expression,
+    alias_map: dict[str, str],
+) -> list[dict[str, str]]:
+    """检查 WHERE / JOIN ON 比较表达式中是否对大表索引列套用函数导致索引失效。"""
+    found: list[dict[str, str]] = []
+    cmp_types = (exp.EQ, exp.In, exp.Like, exp.LT, exp.LTE, exp.GT, exp.GTE)
+    for container in _iter_filter_subtrees(parsed):
+        for cmp_node in container.find_all(cmp_types):
+            cmp_select = cmp_node.find_ancestor(exp.Select)
+            # 抽取比较节点的各个独立操作数，分别检测是否对大表索引列套用函数
+            if isinstance(cmp_node, exp.In):
+                operands = [cmp_node.this, *(cmp_node.expressions or [])]
+            else:
+                operands = [cmp_node.left, cmp_node.right]
+
+            for operand in operands:
+                if operand is None:
+                    continue
+                for fn_node in operand.find_all(exp.Func):
+                    # sqlglot 中 AND/OR (exp.Connector) 亦继承自 exp.Func，且禁止跨子查询重复归因
+                    if isinstance(fn_node, (exp.Connector, exp.Predicate)):
+                        continue
+                    if fn_node.find_ancestor(exp.Select) is not cmp_select:
+                        continue
+                    for col in fn_node.find_all(exp.Column):
+                        if col.find_ancestor(exp.Select) is not cmp_select:
+                            continue
+                        canon = _canonical_col(col, alias_map)
+                        if canon in LARGE_TABLE_INDEXED_KEYS:
+                            found.append(
+                                {
+                                    "rule": "FUNCTION_ON_INDEXED_COLUMN",
+                                    "detail": (
+                                        f"Indexed column `{canon}` is wrapped by SQL function `{fn_node.sql()}` "
+                                        "in WHERE/JOIN ON, disabling index lookup."
+                                    ),
+                                }
+                            )
+    return found
+
 
 def _extract_canonical_cols(expr: exp.Expression | None, alias_map: dict[str, str]) -> list[str]:
     if expr is None:
@@ -299,6 +403,10 @@ def lint_pit_sql(
                         ),
                     }
                 )
+
+    # 5. 千万级大表防全表扫描门禁：禁止跨列 OR 与对索引列套用函数
+    violations.extend(_collect_large_table_or_violations(parsed, alias_map))
+    violations.extend(_collect_indexed_column_func_violations(parsed, alias_map))
 
     # Deduplicate violations preserving order
     deduped: list[dict[str, str]] = []

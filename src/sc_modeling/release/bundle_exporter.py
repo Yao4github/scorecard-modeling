@@ -257,10 +257,17 @@ _DOMAIN_LINEAGE_MAP: dict[str, dict[str, Any]] = {
             "radar_dt_phill_customer_202411.gsm_active_days_qty_6m",
             "radar_dt_phill_customer_202411.gsm_nrd",
         ],
+        # 使用 COALESCE 双单列索引点查替代跨列 OR 与 RIGHT(kyc_msisdn, 9)，避免大表全表扫描
         "online_sql": (
             "SELECT rdp.* FROM radar_dt_phill_customer_202411 AS rdp "
-            "WHERE (RIGHT(rdp.kyc_msisdn, 9) = RIGHT(:user_phone, 9) OR rdp.kyc_id_num = :nin_number) "
-            "LIMIT 1"
+            "WHERE rdp.id = COALESCE("
+            "(SELECT r1.id FROM radar_dt_phill_customer_202411 AS r1 "
+            "WHERE r1.kyc_msisdn = CONCAT('256', RIGHT(:user_phone, 9)) "
+            "ORDER BY r1.date_key DESC, r1.id DESC LIMIT 1), "
+            "(SELECT r2.id FROM radar_dt_phill_customer_202411 AS r2 "
+            "WHERE r2.kyc_id_num = :nin_number "
+            "ORDER BY r2.date_key DESC, r2.id DESC LIMIT 1)"
+            ") LIMIT 1"
         ),
     },
     "netease_device": {

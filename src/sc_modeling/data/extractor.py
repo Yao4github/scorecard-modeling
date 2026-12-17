@@ -56,7 +56,13 @@ def _load_env_file(env_path: Path) -> dict[str, str]:
 
 
 def resolve_db_config(profile: CardProfile, env: str | None = None) -> dict[str, Any]:
-    """Resolve DB connection parameters strictly from `./tmp/.env.<env>` or shell `os.environ`."""
+    """严格从 `./tmp/.env.<env>` 或当前环境变量解析只读数据库连接与会话超时配置。
+
+    功能说明：
+        1. 指定 `env`（`test` / `prod`）时仅读取对应配置文件，避免 Shell 环境变量串库；
+        2. 解析 `SC_DB_READ_TIMEOUT`（默认 120 秒）与 `SC_DB_MAX_EXECUTION_TIME_MS`
+           （未配置时默认 `read_timeout * 1000` 毫秒），用于 MySQL 服务端主动熔断僵尸慢查询。
+    """
     if env is not None and env not in ("test", "prod"):
         raise ValueError(f"Unsupported db env `{env}`; expected `test` or `prod`.")
 
@@ -79,6 +85,23 @@ def resolve_db_config(profile: CardProfile, env: str | None = None) -> dict[str,
     port = int(source_map.get("SC_DB_PORT") or "3306")
     read_timeout = int(source_map.get("SC_DB_READ_TIMEOUT") or "120")
 
+    # 解析 MySQL 会话级最大执行时间（毫秒），默认与客户端 read_timeout 保持一致
+    raw_max_exec = source_map.get("SC_DB_MAX_EXECUTION_TIME_MS")
+    if raw_max_exec is not None and str(raw_max_exec).strip() != "":
+        try:
+            max_execution_time_ms = int(str(raw_max_exec).strip())
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid SC_DB_MAX_EXECUTION_TIME_MS `{raw_max_exec}`; expected integer >= 1000."
+            ) from exc
+    else:
+        max_execution_time_ms = read_timeout * 1000
+
+    if max_execution_time_ms < 1000:
+        raise ValueError(
+            f"Invalid SC_DB_MAX_EXECUTION_TIME_MS `{max_execution_time_ms}`; expected integer >= 1000."
+        )
+
     if not (host and user and password is not None):
         raise RuntimeError(
             "Missing database credentials: set SC_DB_HOST, SC_DB_USER, SC_DB_PASSWORD (and optional SC_DB_PORT/SC_DB_NAME/SC_DB_READ_TIMEOUT)."
@@ -92,6 +115,7 @@ def resolve_db_config(profile: CardProfile, env: str | None = None) -> dict[str,
         "password": password,
         "database": database,
         "read_timeout": read_timeout,
+        "max_execution_time_ms": max_execution_time_ms,
     }
 
 
@@ -129,6 +153,7 @@ def extract_domains_from_db(
     out_dir = (output_dir or default_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # 建立只读连接并强制注入 MySQL 会话级 max_execution_time，防止客户端断连后遗留服务端僵尸查询
     conn = pymysql.connect(
         host=cfg["host"],
         port=cfg["port"],
@@ -138,6 +163,7 @@ def extract_domains_from_db(
         charset="utf8mb4",
         cursorclass=pymysql.cursors.DictCursor,
         read_timeout=cfg["read_timeout"],
+        init_command=f"SET SESSION max_execution_time = {cfg['max_execution_time_ms']}",
     )
 
     extracted: dict[str, Any] = {}

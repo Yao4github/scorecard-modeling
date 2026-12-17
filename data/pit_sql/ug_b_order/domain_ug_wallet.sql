@@ -71,14 +71,25 @@ SELECT
     uwa.account_no AS wallet_account_no,
     uwa.create_time AS wallet_bind_time
 FROM order_apply AS oa
+-- 通过 COALESCE 短路双单列索引子查询替代多列 OR，避免 2,770 万行巨表全表扫描
 LEFT JOIN radar_dt_phill_customer_202411 AS rdp
-    ON rdp.id = (
-        SELECT rdp2.id
-        FROM radar_dt_phill_customer_202411 AS rdp2
-        WHERE (rdp2.kyc_msisdn = CONCAT('256', RIGHT(oa.user_phone, 9)) OR rdp2.kyc_id_num = oa.id_card)
-          AND rdp2.date_key < DATE(oa.create_time)
-        ORDER BY (CASE WHEN rdp2.kyc_msisdn = CONCAT('256', RIGHT(oa.user_phone, 9)) THEN 0 ELSE 1 END) ASC, rdp2.date_key DESC, rdp2.id DESC
-        LIMIT 1
+    ON rdp.id = COALESCE(
+        (
+            SELECT rdp_m.id
+            FROM radar_dt_phill_customer_202411 AS rdp_m
+            WHERE rdp_m.kyc_msisdn = CONCAT('256', RIGHT(oa.user_phone, 9))
+              AND rdp_m.date_key < DATE(oa.create_time)
+            ORDER BY rdp_m.date_key DESC, rdp_m.id DESC
+            LIMIT 1
+        ),
+        (
+            SELECT rdp_n.id
+            FROM radar_dt_phill_customer_202411 AS rdp_n
+            WHERE rdp_n.kyc_id_num = oa.id_card
+              AND rdp_n.date_key < DATE(oa.create_time)
+            ORDER BY rdp_n.date_key DESC, rdp_n.id DESC
+            LIMIT 1
+        )
     )
 LEFT JOIN user_wallet_account AS uwa
     ON uwa.id = (

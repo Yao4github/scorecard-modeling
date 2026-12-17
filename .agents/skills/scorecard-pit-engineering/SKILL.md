@@ -72,3 +72,14 @@ description: >-
 - **唯一合规写法**：
   1. UG 结清判定与还清金额累计必须统一采用**双通道结清口径**：存在 `order_repay.status = 80` 终态行 **OR** 截断时刻前累计 `SUM(CASE WHEN order_repay.status = 77 THEN order_repay.repay_amount ELSE 0 END) >= order_apply.loan_amount`（与订单终态一致性实测达 **`99.98%`**）；
   2. 离线 `data/pit_sql/ug_*/` 与在线 `scorecard-ng/app/core/etl.py`（及批量候选池筛选）的 UG 还款判断必须保持 100% 同源，且查 `order_repay` 统一按 `order_repay.order_no IN (...)` 走 `idx_order_no` 索引，严禁按无索引 `order_id` 关联或向 NG 逻辑混入 `status = 77`。
+
+---
+
+## 8. 千万级巨表 `radar_dt_phill_customer_202411` 防全表扫描与只读会话超时红线
+
+- **缺陷机制**：
+  1. 生产表 `radar_dt_phill_customer_202411`（约 `2,770` 万行 / `44.7 GB`，Buffer Pool 仅 `1 GB`）上执行 `WHERE (rdp2.kyc_msisdn = ... OR rdp2.kyc_id_num = ...)` 或在索引列 `radar_dt_phill_customer.kyc_msisdn` 套用 `RIGHT(rdp2.kyc_msisdn, 9)` 时，MySQL 优化器会放弃索引并退化为 `DEPENDENT SUBQUERY + type = ALL` 全表扫描；
+  2. 客户端仅配 `pymysql` `read_timeout` 时，网络断连不会通知 MySQL 服务端中止查询，导致 `executing` 长查询在只读库上空转数天（`max_execution_time = 0`）并阻塞 Undo Purge 与 Grafana 看板。
+- **唯一合规写法**：
+  1. **拆分 `COALESCE` 双单列索引子查询**：将主匹配 `radar_dt_phill_customer_202411.kyc_msisdn = CONCAT('256', RIGHT(oa.user_phone, 9))` 与兜底 `radar_dt_phill_customer_202411.kyc_id_num = oa.id_card` 拆分为 `COALESCE((SELECT ... WHERE kyc_msisdn = ... LIMIT 1), (SELECT ... WHERE kyc_id_num = ... LIMIT 1))`，严禁对大表索引列套用 `RIGHT()` 等函数（由 [sql_lint.py](../../../src/sc_modeling/pit/sql_lint.py) Gate 1 规则 `UNINDEXED_LARGE_TABLE_OR` / `FUNCTION_ON_INDEXED_COLUMN` 自动拦截）；
+  2. **强制注入服务端会话超时**：所有只读连接（[extractor.py](../../../src/sc_modeling/data/extractor.py) 与 [data_loader.py](../../../src/sc_modeling/monitor/data_loader.py)）建立时必须下发 `init_command="SET SESSION max_execution_time = <ms>"`（默认对齐 `read_timeout * 1000`，支持 `SC_DB_MAX_EXECUTION_TIME_MS` 显式配置）。

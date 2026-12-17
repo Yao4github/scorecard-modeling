@@ -232,7 +232,10 @@ def compute_ng_a_track_a_v1_features_from_tables(
 
 
 def _open_read_only_connection(profile: CardProfile, env: str) -> pymysql.Connection:
-    """通过 `resolve_db_config` 打开只读数据库连接（强制读 `./tmp/.env.<env>`）。"""
+    """通过 `resolve_db_config` 打开只读数据库连接（强制读 `./tmp/.env.<env>`）。
+
+    连接建立时同步下发 `SET SESSION max_execution_time`，确保监控 SQL 超时后服务端自动中断。
+    """
     cfg = resolve_db_config(profile, env=env)
     return pymysql.connect(
         host=cfg["host"],
@@ -243,6 +246,7 @@ def _open_read_only_connection(profile: CardProfile, env: str) -> pymysql.Connec
         charset="utf8mb4",
         cursorclass=pymysql.cursors.DictCursor,
         read_timeout=cfg["read_timeout"],
+        init_command=f"SET SESSION max_execution_time = {cfg['max_execution_time_ms']}",
     )
 
 
