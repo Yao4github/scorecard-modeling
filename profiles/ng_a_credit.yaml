@@ -213,6 +213,9 @@ monitor:
   order_table: order_apply
   attribution_table: user_install_attribution
   default_challenger_version: ng_a_credit_track_a_v1
+  # Shadow 线上切换起点，避免窗口滚动时混入发版前主路流量造成覆盖率假报警
+  shadow_launch_time:
+    ng_a_credit_track_a_v1: "2026-12-11 00:00:00"
   daily_thresholds:
     min_shadow_coverage_green: 0.98
     min_shadow_coverage_yellow: 0.95

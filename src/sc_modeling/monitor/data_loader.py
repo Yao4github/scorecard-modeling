@@ -412,7 +412,7 @@ def fetch_shadow_daily_bundle(
     since: str | None = None,
     until: str | None = None,
     window_days: int = 7,
-    parity_samples: int = 100,
+    parity_samples: int = 300,
     conn: Any | None = None,
 ) -> dict[str, pd.DataFrame]:
     """从生产/测试只读从库拉取 T+1 无标签监控所需 4 份数据集。
@@ -538,72 +538,134 @@ def fetch_shadow_daily_bundle(
             primary_df = pd.DataFrame(primary_rows)
             credit_df = pd.DataFrame(credit_rows)
 
-            # Step 4: 仅 NG 首贷 A 卡抽样 BVN 回查 rcp_crc_* 执行 Parity 重算；UG/B 卡严禁查 CRC
+            # Step 4: 仅 NG 首贷 A 卡按全窗口等距分层抽样 BVN，批量回查 rcp_crc_* 执行 Parity 重算与全窗 CSI 审计；UG/B 卡严禁查 CRC
             replay_records: list[dict[str, Any]] = []
             if enable_ng_crc_replay and parity_samples > 0 and not shadow_df.empty and "bvn_no" in shadow_df.columns:
-                sample_slice = (
-                    shadow_df.dropna(subset=["bvn_no"])
-                    .tail(parity_samples)
-                    .to_dict(orient="records")
-                )
-                replay_tid = int(tenant_ids[0])
-                for srow in sample_slice:
-                    bvn_val = str(srow.get("bvn_no") or "").strip()
-                    if not bvn_val:
-                        continue
-                    rcf_rows = _execute_ro(
-                        cur,
-                        "SELECT * FROM rcp_crc_risk_control_features WHERE bvn_number = %(bvn)s ORDER BY id DESC LIMIT 1",
-                        {"bvn": bvn_val},
-                        "crc_rcf",
-                    )
-                    rep_rows = _execute_ro(
-                        cur,
-                        "SELECT id, create_time, gender FROM rcp_crc_report "
-                        "WHERE bvn_number = %(bvn)s AND (del_flag IS NULL OR del_flag IN ('0', '')) "
-                        "ORDER BY id DESC LIMIT 1",
-                        {"bvn": bvn_val},
-                        "crc_report",
-                    )
-                    rep_row = rep_rows[0] if rep_rows else None
-                    cf_rows: list[dict[str, Any]] = []
-                    inq_rows: list[dict[str, Any]] = []
-                    if rep_row and rep_row.get("id") is not None:
-                        cf_rows = _execute_ro(
-                            cur,
-                            "SELECT account_number, current_balance_cal FROM rcp_crc_credit_facility_history24 "
-                            "WHERE report_id = %(rid)s AND (del_flag IS NULL OR del_flag IN ('0', ''))",
-                            {"rid": rep_row["id"]},
-                            "crc_cf24",
-                        )
-                        inq_rows = _execute_ro(
-                            cur,
-                            "SELECT inquiry_date FROM rcp_crc_inquiry_history_details "
-                            "WHERE report_id = %(rid)s AND (del_flag IS NULL OR del_flag IN ('0', ''))",
-                            {"rid": rep_row["id"]},
-                            "crc_inq",
-                        )
-                    ui_rows = _execute_ro(
-                        cur,
-                        "SELECT gender FROM user_info WHERE tenant_id = %(tid)s AND bvn_no = %(bvn)s ORDER BY id DESC LIMIT 1",
-                        {"tid": replay_tid, "bvn": bvn_val},
-                        "user_info_gender",
-                    )
-                    feats = compute_ng_a_track_a_v1_features_from_tables(
-                        rcf_row=rcf_rows[0] if rcf_rows else None,
-                        report_row=rep_row,
-                        cf_rows=cf_rows,
-                        inq_rows=inq_rows,
-                        user_info_row=ui_rows[0] if ui_rows else None,
-                    )
-                    replay_records.append(
+                valid_bvn_mask = shadow_df["bvn_no"].notna() & (shadow_df["bvn_no"].astype(str).str.strip() != "")
+                valid_shadow_df = shadow_df[valid_bvn_mask].reset_index(drop=True)
+                if not valid_shadow_df.empty:
+                    # 4.1 若样本量超出配额，按排序索引等距抽样覆盖整个监控时间窗，消除局部时段偏倚与小样本方差
+                    if len(valid_shadow_df) <= parity_samples:
+                        sampled_df = valid_shadow_df
+                    else:
+                        sample_indices = np.linspace(0, len(valid_shadow_df) - 1, num=parity_samples, dtype=int)
+                        sampled_df = valid_shadow_df.iloc[sample_indices]
+                    sample_slice = sampled_df.to_dict(orient="records")
+
+                    replay_tid = int(tenant_ids[0])
+                    distinct_bvns = sorted(
                         {
-                            "bvn_masked": mask_bvn(bvn_val),
-                            "shadow_prob": srow.get("shadow_prob"),
-                            "shadow_score": srow.get("shadow_score"),
-                            **feats,
+                            str(row.get("bvn_no") or "").strip()
+                            for row in sample_slice
+                            if str(row.get("bvn_no") or "").strip()
                         }
                     )
+
+                    # 4.2 按 500 个/批批量查询 rcp_crc_risk_control_features、rcp_crc_report 与 user_info（同 BVN 保留最大 id）
+                    batch_size = 500
+                    rcf_by_bvn: dict[str, dict[str, Any]] = {}
+                    rep_by_bvn: dict[str, dict[str, Any]] = {}
+                    ui_by_bvn: dict[str, dict[str, Any]] = {}
+
+                    for i in range(0, len(distinct_bvns), batch_size):
+                        bvn_batch = distinct_bvns[i : i + batch_size]
+
+                        p_rcf: dict[str, Any] = {}
+                        in_rcf = _build_in_clause("bvn", bvn_batch, p_rcf)
+                        for row in _execute_ro(
+                            cur,
+                            f"SELECT * FROM rcp_crc_risk_control_features WHERE bvn_number IN ({in_rcf}) ORDER BY id ASC",
+                            p_rcf,
+                            "crc_rcf",
+                        ):
+                            bvn_k = str(row.get("bvn_number") or "").strip()
+                            if bvn_k:
+                                rcf_by_bvn[bvn_k] = row
+
+                        p_rep: dict[str, Any] = {}
+                        in_rep = _build_in_clause("bvn", bvn_batch, p_rep)
+                        for row in _execute_ro(
+                            cur,
+                            f"SELECT id, bvn_number, create_time, gender FROM rcp_crc_report "
+                            f"WHERE bvn_number IN ({in_rep}) AND (del_flag IS NULL OR del_flag IN ('0', '')) "
+                            f"ORDER BY id ASC",
+                            p_rep,
+                            "crc_report",
+                        ):
+                            bvn_k = str(row.get("bvn_number") or "").strip()
+                            if bvn_k:
+                                rep_by_bvn[bvn_k] = row
+
+                        p_ui: dict[str, Any] = {"tid": replay_tid}
+                        in_ui = _build_in_clause("bvn", bvn_batch, p_ui)
+                        for row in _execute_ro(
+                            cur,
+                            f"SELECT id, bvn_no, gender FROM user_info "
+                            f"WHERE tenant_id = %(tid)s AND bvn_no IN ({in_ui}) ORDER BY id ASC",
+                            p_ui,
+                            "user_info_gender",
+                        ):
+                            bvn_k = str(row.get("bvn_no") or "").strip()
+                            if bvn_k:
+                                ui_by_bvn[bvn_k] = row
+
+                    # 4.3 按 report_id 批量拉取附表：cf24 无 report_id 二级索引采用单次 IN 扫描，inq 走 idx_report_id 分批查询
+                    cf_by_rid: dict[int, list[dict[str, Any]]] = {}
+                    inq_by_rid: dict[int, list[dict[str, Any]]] = {}
+                    report_ids = sorted(
+                        {int(rep["id"]) for rep in rep_by_bvn.values() if rep.get("id") is not None}
+                    )
+                    if report_ids:
+                        p_cf: dict[str, Any] = {}
+                        in_cf = _build_in_clause("rid", report_ids, p_cf)
+                        for row in _execute_ro(
+                            cur,
+                            f"SELECT report_id, account_number, current_balance_cal "
+                            f"FROM rcp_crc_credit_facility_history24 "
+                            f"WHERE report_id IN ({in_cf}) AND (del_flag IS NULL OR del_flag IN ('0', ''))",
+                            p_cf,
+                            "crc_cf24",
+                        ):
+                            if row.get("report_id") is not None:
+                                cf_by_rid.setdefault(int(row["report_id"]), []).append(row)
+
+                        for i in range(0, len(report_ids), batch_size):
+                            rid_batch = report_ids[i : i + batch_size]
+                            p_inq: dict[str, Any] = {}
+                            in_inq = _build_in_clause("rid", rid_batch, p_inq)
+                            for row in _execute_ro(
+                                cur,
+                                f"SELECT report_id, inquiry_date "
+                                f"FROM rcp_crc_inquiry_history_details "
+                                f"WHERE report_id IN ({in_inq}) AND (del_flag IS NULL OR del_flag IN ('0', ''))",
+                                p_inq,
+                                "crc_inq",
+                            ):
+                                if row.get("report_id") is not None:
+                                    inq_by_rid.setdefault(int(row["report_id"]), []).append(row)
+
+                    # 4.4 内存匹配并逐条重放 10 维纯 CRC 特征，仅输出脱敏 BVN
+                    for srow in sample_slice:
+                        bvn_val = str(srow.get("bvn_no") or "").strip()
+                        if not bvn_val:
+                            continue
+                        rep_row = rep_by_bvn.get(bvn_val)
+                        rid = int(rep_row["id"]) if (rep_row and rep_row.get("id") is not None) else None
+                        feats = compute_ng_a_track_a_v1_features_from_tables(
+                            rcf_row=rcf_by_bvn.get(bvn_val),
+                            report_row=rep_row,
+                            cf_rows=cf_by_rid.get(rid, []) if rid is not None else [],
+                            inq_rows=inq_by_rid.get(rid, []) if rid is not None else [],
+                            user_info_row=ui_by_bvn.get(bvn_val),
+                        )
+                        replay_records.append(
+                            {
+                                "bvn_masked": mask_bvn(bvn_val),
+                                "shadow_prob": srow.get("shadow_prob"),
+                                "shadow_score": srow.get("shadow_score"),
+                                **feats,
+                            }
+                        )
             replay_df = pd.DataFrame(replay_records)
     finally:
         if own_conn:

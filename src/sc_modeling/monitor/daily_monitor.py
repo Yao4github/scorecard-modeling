@@ -552,7 +552,7 @@ def run_daily_monitor(
     since: str | None = None,
     until: str | None = None,
     window_days: int = 7,
-    parity_samples: int = 100,
+    parity_samples: int = 300,
     baseline_path: Path | None = None,
     run_id: str | None = None,
     conn: Any | None = None,

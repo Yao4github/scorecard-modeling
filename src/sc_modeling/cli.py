@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     p_md.add_argument("--since", default=None)
     p_md.add_argument("--until", default=None)
     p_md.add_argument("--window-days", type=int, default=7)
-    p_md.add_argument("--parity-samples", type=int, default=100)
+    p_md.add_argument("--parity-samples", type=int, default=300)
     p_md.add_argument("--baseline-path", default=None)
     p_md.add_argument("--run-id", default=None)
 

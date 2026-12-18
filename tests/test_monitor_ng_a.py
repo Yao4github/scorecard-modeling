@@ -539,3 +539,177 @@ def test_cli_monitor_baseline_and_diagnose_subprocess(tmp_path: Path) -> None:
     ledger = load_monitor_ledger(profile, version="ng_a_cli_test_v1")
     assert len(ledger) == 1
     assert ledger[0]["command"] == "monitor-diagnose"
+
+
+def test_fetch_shadow_daily_bundle_ng_crc_batch_stratified_replay() -> None:
+    """验证 NG A 卡每日重放采用全窗口等距分层抽样与批量 IN 查询，且保留最新 id 与脱敏 BVN。"""
+    from sc_modeling.monitor.data_loader import fetch_shadow_daily_bundle
+
+    # Step 1: 构造覆盖 10 个时间点（10 个不同 BVN）的内存影子流水与多版本底表数据
+    shadow_rows = [
+        {
+            "id": i + 1,
+            "tenant_id": 9,
+            "user_id": 1000 + i,
+            "bvn_no": f"221000000{i:02d}",
+            "is_new": 1,
+            "primary_model": "a_ng_modelv2",
+            "primary_score": 520.0,
+            "primary_prob": 0.70,
+            "shadow_model": "ng_a_credit_track_a_v1",
+            "shadow_score": 605.0 + i,
+            "shadow_prob": 0.45 + i * 0.005,
+            "shadow_feature_scores": "{}",
+            "latency_ms": 120,
+            "create_time": f"2026-12-{11 + i % 7:02d} 10:00:00",
+        }
+        for i in range(10)
+    ]
+
+    # 故意为首尾抽中 BVN 构造高低两个 id 的 rcf/report/user_info 记录，验证批量 IN 后能取最大 id
+    rcf_rows = [
+        {
+            "id": 1,
+            "bvn_number": "22100000000",
+            "facilities": "10",
+            "performing_facilities": "1",
+            "non_performing_facilities": "9",
+            "secured_accounts": "1",
+            "total_closed_accounts": "1",
+            "non_performing_rate": "0.90",
+            "credit_usage_rate": "0.90",
+            "gender": "Female",
+        },
+        {
+            "id": 2,
+            "bvn_number": "22100000000",
+            "facilities": "4",
+            "performing_facilities": "3",
+            "non_performing_facilities": "1",
+            "secured_accounts": "1",
+            "total_closed_accounts": "2",
+            "non_performing_rate": "0.25",
+            "credit_usage_rate": "0.40",
+            "gender": "Male",
+        },
+        {
+            "id": 3,
+            "bvn_number": "22100000009",
+            "facilities": "5",
+            "performing_facilities": "4",
+            "non_performing_facilities": "1",
+            "secured_accounts": "0",
+            "total_closed_accounts": "1",
+            "non_performing_rate": "0.20",
+            "credit_usage_rate": "0.30",
+            "gender": "Female",
+        },
+    ]
+    rep_rows = [
+        {"id": 100, "bvn_number": "22100000000", "create_time": datetime(2026, 12, 10), "gender": "Female"},
+        {"id": 101, "bvn_number": "22100000000", "create_time": datetime(2026, 12, 15), "gender": "Male"},
+        {"id": 109, "bvn_number": "22100000009", "create_time": datetime(2026, 12, 16), "gender": "Female"},
+    ]
+    cf_rows = [
+        {"report_id": 101, "account_number": "ACC1", "current_balance_cal": "5000"},
+        {"report_id": 101, "account_number": "ACC2", "current_balance_cal": "0"},
+        {"report_id": 109, "account_number": "ACC9", "current_balance_cal": "2000"},
+    ]
+    inq_rows = [
+        {"report_id": 101, "inquiry_date": "2026-12-01"},
+        {"report_id": 101, "inquiry_date": "2026-12-10"},
+        {"report_id": 109, "inquiry_date": "2026-11-20"},
+    ]
+    ui_rows = [
+        {"id": 10, "bvn_no": "22100000000", "gender": "Female"},
+        {"id": 11, "bvn_no": "22100000000", "gender": "Male"},
+    ]
+
+    class _FakeBatchCursor:
+        """模拟只读 PyMySQL 游标，记录实际下发 SQL 并按表返回匹配切片。"""
+
+        def __init__(self) -> None:
+            self.executed_sqls: list[str] = []
+            self._rows: list[dict[str, Any]] = []
+
+        def __enter__(self) -> _FakeBatchCursor:
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            self.executed_sqls.append(sql)
+            p = params or {}
+            if "FROM rcp_risk_score_shadow_log" in sql:
+                self._rows = list(shadow_rows)
+            elif "FROM rcp_risk_score " in sql:
+                self._rows = []
+            elif "FROM rcp_product_credit" in sql:
+                self._rows = []
+            elif "FROM rcp_crc_risk_control_features" in sql:
+                bvns = {str(v) for k, v in p.items() if k.startswith("bvn_")}
+                self._rows = sorted(
+                    [r for r in rcf_rows if r["bvn_number"] in bvns],
+                    key=lambda r: int(r["id"]),
+                )
+            elif "FROM rcp_crc_report" in sql:
+                bvns = {str(v) for k, v in p.items() if k.startswith("bvn_")}
+                self._rows = sorted(
+                    [r for r in rep_rows if r["bvn_number"] in bvns],
+                    key=lambda r: int(r["id"]),
+                )
+            elif "FROM user_info" in sql:
+                bvns = {str(v) for k, v in p.items() if k.startswith("bvn_")}
+                self._rows = sorted(
+                    [r for r in ui_rows if r["bvn_no"] in bvns],
+                    key=lambda r: int(r["id"]),
+                )
+            elif "FROM rcp_crc_credit_facility_history24" in sql:
+                rids = {int(v) for k, v in p.items() if k.startswith("rid_")}
+                self._rows = [r for r in cf_rows if int(r["report_id"]) in rids]
+            elif "FROM rcp_crc_inquiry_history_details" in sql:
+                rids = {int(v) for k, v in p.items() if k.startswith("rid_")}
+                self._rows = [r for r in inq_rows if int(r["report_id"]) in rids]
+            else:
+                self._rows = []
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return list(self._rows)
+
+    class _FakeBatchConn:
+        def __init__(self, cur: _FakeBatchCursor) -> None:
+            self._cur = cur
+
+        def cursor(self) -> _FakeBatchCursor:
+            return self._cur
+
+    fake_cur = _FakeBatchCursor()
+    profile = load_profile("ng_a_credit")
+    bundle = fetch_shadow_daily_bundle(
+        profile=profile,
+        version="ng_a_credit_track_a_v1",
+        env="prod",
+        since="2026-12-11 00:00:00",
+        parity_samples=3,
+        conn=_FakeBatchConn(fake_cur),
+    )
+
+    replay_df = bundle["replay_features_df"]
+    assert len(replay_df) == 3
+    # 严禁保留明文 bvn_no，且等距抽样须同时命中首(00)与尾(09)记录
+    assert "bvn_no" not in replay_df.columns
+    assert replay_df["bvn_masked"].iloc[0] == "221****0000"
+    assert replay_df["bvn_masked"].iloc[-1] == "221****0009"
+
+    # 验证首条命中 id=2 的最新 rcf/report 记录（而非 id=1 旧记录）
+    first_row = replay_df.iloc[0]
+    assert first_row["non_performing_rate"] == 0.25
+    assert first_row["performing_facilities"] == 3.0
+    assert first_row["crc_new_inquiry_3m_cnt"] == 2.0
+    assert first_row["days_since_latest_inquiry"] == 5.0
+    assert first_row["crc_new_active_gt0_to_total_ratio"] == 1.0 / 5.0
+
+    # 验证 5 张底表均仅通过批量 IN 查询执行各 1 次（共 5 次而非 3*5=15 次）
+    crc_queries = [s for s in fake_cur.executed_sqls if "rcp_crc_" in s or "FROM user_info" in s]
+    assert len(crc_queries) == 5
