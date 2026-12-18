@@ -1,5 +1,5 @@
 -- NG 租户 9 首贷提单审批卡主样本 Spine（锚点 T_order = order_apply.create_time）
--- 样本口径：order_apply.tenant_id = 9, order_apply.is_usernew = 1, 非展期单, >= 2026-09-01, DPD>=15 已成熟
+-- 样本口径：order_apply.tenant_id = 9, order_apply.is_usernew = 1, order_apply.is_first = 1, 非展期单, >= 2026-09-01, DPD>=15 已成熟
 SELECT
     oa.id AS order_id,
     oa.tenant_id AS tenant_id,
@@ -22,6 +22,7 @@ SELECT
 FROM order_apply AS oa
 WHERE oa.tenant_id = 9
   AND oa.is_usernew = 1
+  AND oa.is_first = 1
   AND oa.loan_time IS NOT NULL
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL

@@ -134,6 +134,8 @@ def test_bvn_vintage_avoids_collation_join_and_applies_strict_pit() -> None:
     for sql, _ in cur.queries:
         assert "s2.bvn_no = oa.bvn_no" not in sql
         assert "JOIN rcp_risk_score_shadow_log" not in sql
+    # ng_a_credit 未声明 order_is_first，不应追加 oa.is_first 过滤
+    assert "oa.is_first" not in cur.queries[1][0]
 
     assert cur.queries[1][1]["effective_since"] == "2026-12-11 10:00:00"
     assert len(df) == 1
@@ -158,3 +160,50 @@ def test_bvn_vintage_empty_shadow_skips_order_query() -> None:
 
     assert df.empty
     assert len(cur.queries) == 1
+
+
+def test_ng_t9_a_order_vintage_filters_order_is_first() -> None:
+    """校验 ng_t9_a_order Vintage 订单查询显式附加 order_apply.is_first = 1 过滤。"""
+    profile = load_profile("ng_t9_a_order")
+    shadow_rows = [
+        {
+            "id": 100,
+            "tenant_id": 9,
+            "user_id": 201,
+            "bvn_no": "22288881111",
+            "primary_model": "none",
+            "primary_score": None,
+            "primary_prob": None,
+            "shadow_model": "ng_t9_a_order_v1.1.0",
+            "shadow_score": 612.0,
+            "shadow_prob": 0.45,
+            "create_time": datetime(2026, 12, 14, 10, 0, 0),
+        }
+    ]
+    order_rows = [
+        {
+            "order_id": 9001,
+            "tenant_id": 9,
+            "user_id": 201,
+            "bvn_no": "22288881111",
+            "order_create_time": datetime(2026, 12, 14, 10, 1, 0),
+            "loan_time": datetime(2026, 12, 14, 10, 5, 0),
+            "first_must_refund_time": datetime(2026, 12, 28, 23, 59, 59),
+            "overdue_days": 0,
+            "gad_source": "google",
+        }
+    ]
+    cur = _TwoStepCursor(shadow_rows=shadow_rows, order_rows=order_rows)
+    df = fetch_shadow_vintage_bundle(
+        profile=profile,
+        version="ng_t9_a_order_v1.1.0",
+        env="prod",
+        conn=_FakeConn(cur),
+    )
+
+    assert len(cur.queries) == 2
+    order_sql, order_params = cur.queries[1]
+    assert "AND oa.is_first = %(order_is_first)s" in order_sql
+    assert order_params["order_is_first"] == 1
+    assert len(df) == 1
+    assert int(df.iloc[0]["order_id"]) == 9001

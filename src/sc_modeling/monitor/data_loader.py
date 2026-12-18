@@ -278,6 +278,13 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
     else:
         order_is_usernew = 1
 
+    # 可选 order_apply.is_first 过滤口径（如 ng_t9_a_order 仅覆盖首次首贷提单 order_apply.is_first = 1）
+    order_is_first = (
+        int(mon_cfg["order_is_first"])
+        if mon_cfg.get("order_is_first") is not None
+        else None
+    )
+
     primary_model = str(
         mon_cfg.get("online_primary_model")
         or profile.raw.get("champion", {}).get("version", "a_ng_modelv2")
@@ -312,6 +319,7 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
         "tenant_ids": tenant_ids,
         "shadow_is_new_values": shadow_is_new_values,
         "order_is_usernew": order_is_usernew,
+        "order_is_first": order_is_first,
         "primary_model": primary_model,
         "primary_model_allow_null": primary_model_allow_null,
         "primary_time_fallback_by_id": primary_time_fallback_by_id,
@@ -589,6 +597,7 @@ def fetch_shadow_vintage_bundle(
     scope = _resolve_monitor_scope(profile)
     tenant_ids: list[int] = scope["tenant_ids"]
     order_is_usernew: int = int(scope["order_is_usernew"])
+    order_is_first: int | None = scope["order_is_first"]
     entity_key: str = str(scope["entity_key"])
 
     params: dict[str, Any] = {
@@ -596,6 +605,10 @@ def fetch_shadow_vintage_bundle(
         "shadow_model": version,
     }
     tid_in = _build_in_clause("tid", tenant_ids, params)
+    first_clause = ""
+    if order_is_first is not None:
+        first_clause = "\n              AND oa.is_first = %(order_is_first)s"
+        params["order_is_first"] = order_is_first
 
     since_clause = ""
     if since:
@@ -646,7 +659,7 @@ def fetch_shadow_vintage_bundle(
                     LIMIT 1
                 )
             WHERE oa.tenant_id IN ({tid_in})
-              AND oa.is_usernew = %(order_is_usernew)s
+              AND oa.is_usernew = %(order_is_usernew)s{first_clause}
               AND oa.loan_time IS NOT NULL{since_clause}
             ORDER BY oa.create_time ASC, oa.id ASC
         """
@@ -721,6 +734,10 @@ def fetch_shadow_vintage_bundle(
                 "order_is_usernew": order_is_usernew,
                 "effective_since": effective_since_ts.to_pydatetime().strftime("%Y-%m-%d %H:%M:%S"),
             }
+            order_first_clause = ""
+            if order_is_first is not None:
+                order_first_clause = "\n                  AND oa.is_first = %(order_is_first)s"
+                order_params["order_is_first"] = order_is_first
             order_tid_in = _build_in_clause("tid", tenant_ids, order_params)
             order_until_clause = ""
             if until:
@@ -750,7 +767,7 @@ def fetch_shadow_vintage_bundle(
                         LIMIT 1
                     )
                 WHERE oa.tenant_id IN ({order_tid_in})
-                  AND oa.is_usernew = %(order_is_usernew)s
+                  AND oa.is_usernew = %(order_is_usernew)s{order_first_clause}
                   AND oa.loan_time IS NOT NULL
                   AND oa.bvn_no IS NOT NULL
                   AND oa.create_time >= %(effective_since)s{order_until_clause}

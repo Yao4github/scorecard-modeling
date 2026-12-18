@@ -1,5 +1,5 @@
 card_id: ng_t9_a_order
-description: "Nigeria Tenant 9 (E4moni) First-Loan Order-Approval A-Card v1.1 (anchor=order_approval T_order)"
+description: "Nigeria Tenant 9 (E4moni) First-Loan First-Order Order-Approval A-Card v1.1 (anchor=order_approval T_order, is_usernew=1 & is_first=1)"
 country: NG
 currency: NGN
 anchor_type: order_approval
@@ -129,7 +129,7 @@ domains:
     tier: Tier-1
     join_key: order_id
     granularity: one_to_one
-    description: "NG Tenant 9 mature DPD>=15 first-loan order-approval spine (>=2026-09-01)"
+    description: "NG Tenant 9 mature DPD>=15 first-loan first-order spine (is_usernew=1 & is_first=1, >=2026-09-01)"
   eval_labels:
     sql_path: data/pit_sql/ng_t9_a_order/domain_eval_labels.sql
     tier: Analysis-Only
@@ -215,6 +215,9 @@ monitor:
   primary_score_table: rcp_risk_score
   credit_result_table: rcp_product_credit
   order_table: order_apply
+  # 首贷首次提单 A 卡明确仅覆盖 order_apply.is_usernew = 1 且 order_apply.is_first = 1（隔离 is_first=0 历史拒后重申单）
+  order_is_usernew: 1
+  order_is_first: 1
   # 首贷提单 A 卡为 16 维多域特征且无现役主模型，禁用仅适用于 10 维授信 A 卡的逐行 CRC 抽样重放
   online_primary_model: none
   enable_ng_crc_replay: false

@@ -52,6 +52,7 @@ LEFT JOIN radar_bvn_info_v2 AS rbi
     )
 WHERE oa.tenant_id = 9
   AND oa.is_usernew = 1
+  AND oa.is_first = 1
   AND oa.loan_time IS NOT NULL
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL

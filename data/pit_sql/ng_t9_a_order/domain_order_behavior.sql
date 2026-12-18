@@ -38,6 +38,7 @@ LEFT JOIN (
        AND pc3.create_time <= oa_i.create_time
     WHERE oa_i.tenant_id = 9
       AND oa_i.is_usernew = 1
+      AND oa_i.is_first = 1
       AND oa_i.loan_time IS NOT NULL
       AND oa_i.create_time >= '2026-09-01 00:00:00'
     GROUP BY oa_i.id
@@ -60,6 +61,7 @@ LEFT JOIN (
        AND pa.id <> oa_j.id
     WHERE oa_j.tenant_id = 9
       AND oa_j.is_usernew = 1
+      AND oa_j.is_first = 1
       AND oa_j.loan_time IS NOT NULL
       AND oa_j.create_time >= '2026-09-01 00:00:00'
     GROUP BY oa_j.id
@@ -67,6 +69,7 @@ LEFT JOIN (
     ON pa_hist.order_id = oa.id
 WHERE oa.tenant_id = 9
   AND oa.is_usernew = 1
+  AND oa.is_first = 1
   AND oa.loan_time IS NOT NULL
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL

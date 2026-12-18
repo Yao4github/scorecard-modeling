@@ -38,6 +38,7 @@ LEFT JOIN (
        AND ull.create_time <= oa_i.create_time
     WHERE oa_i.tenant_id = 9
       AND oa_i.is_usernew = 1
+      AND oa_i.is_first = 1
       AND oa_i.loan_time IS NOT NULL
       AND oa_i.create_time >= '2026-09-01 00:00:00'
     GROUP BY oa_i.id
@@ -62,6 +63,7 @@ LEFT JOIN (
            AND ull2.liveness_success_time <= oa_k.create_time
         WHERE oa_k.tenant_id = 9
           AND oa_k.is_usernew = 1
+          AND oa_k.is_first = 1
           AND oa_k.loan_time IS NOT NULL
           AND oa_k.create_time >= '2026-09-01 00:00:00'
     ) AS ranked
@@ -83,6 +85,7 @@ LEFT JOIN (
        AND ubi.create_time <= oa_b.create_time
     WHERE oa_b.tenant_id = 9
       AND oa_b.is_usernew = 1
+      AND oa_b.is_first = 1
       AND oa_b.loan_time IS NOT NULL
       AND oa_b.create_time >= '2026-09-01 00:00:00'
     GROUP BY oa_b.id
@@ -106,6 +109,7 @@ LEFT JOIN (
            AND ubi2.create_time <= oa_b2.create_time
         WHERE oa_b2.tenant_id = 9
           AND oa_b2.is_usernew = 1
+          AND oa_b2.is_first = 1
           AND oa_b2.loan_time IS NOT NULL
           AND oa_b2.create_time >= '2026-09-01 00:00:00'
     ) AS ranked_b
@@ -114,6 +118,7 @@ LEFT JOIN (
     ON bank_last.order_id = oa.id
 WHERE oa.tenant_id = 9
   AND oa.is_usernew = 1
+  AND oa.is_first = 1
   AND oa.loan_time IS NOT NULL
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL
