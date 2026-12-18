@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from sc_modeling.config import load_profile
 from sc_modeling.monitor import build_monitor_baseline, evaluate_daily_monitor_frames
@@ -264,3 +267,101 @@ def test_default_primary_model_filter_remains_strict() -> None:
     assert "AND model = %(primary_model)s" in primary_sql
     assert "OR model IS NULL" not in primary_sql
     assert "create_time IS NULL" not in primary_sql
+
+
+def test_ug_a_shadow_launch_time_clamps_rolling_window_floor() -> None:
+    """验证未显式传 `since` 时，`shadow_launch_time` 将滚动窗口下限截断至版本实际切换起点。"""
+    profile = load_profile("ug_a_prod")
+    daily_cur = _RecordingCursor(anchor_min_id=156228)
+
+    # 传入极大 window_days=3650，确保原始 window_start 必然早于 2026-12-13 15:13:37
+    fetch_shadow_daily_bundle(
+        profile=profile,
+        version="ug_t89_90_91_a_credit_v2.0.0",
+        env="prod",
+        since=None,
+        window_days=3650,
+        conn=_RecordingConn(daily_cur),
+    )
+    assert len(daily_cur.queries) == 4
+    expected_since = "2026-12-13 15:13:37"
+    for _sql, params in daily_cur.queries:
+        assert params["since"] == expected_since
+
+
+def test_ug_a_explicit_since_and_other_version_not_clamped() -> None:
+    """验证显式传入 `since` 与未在 `shadow_launch_time` 映射中的版本均不被截断。"""
+    profile = load_profile("ug_a_prod")
+
+    # 1. 同一版本显式传入 since 时，严格保留用户指定的起点
+    explicit_cur = _RecordingCursor(anchor_min_id=155647)
+    explicit_since = "2026-12-11 00:00:00"
+    fetch_shadow_daily_bundle(
+        profile=profile,
+        version="ug_t89_90_91_a_credit_v2.0.0",
+        env="prod",
+        since=explicit_since,
+        window_days=7,
+        conn=_RecordingConn(explicit_cur),
+    )
+    for _sql, params in explicit_cur.queries:
+        assert params["since"] == explicit_since
+
+    # 2. 未在 shadow_launch_time 映射中的旧版本（如 a_ug_modelv1），不应用 V2 切换时间截断
+    other_cur = _RecordingCursor(anchor_min_id=110000)
+    fetch_shadow_daily_bundle(
+        profile=profile,
+        version="a_ug_modelv1",
+        env="prod",
+        since=None,
+        window_days=3650,
+        conn=_RecordingConn(other_cur),
+    )
+    for _sql, params in other_cur.queries:
+        assert params["since"] < "2026-12-13 15:13:37"
+
+
+def test_shadow_launch_time_string_datetime_and_past_floor() -> None:
+    """验证 `shadow_launch_time` 支持单字符串与 `datetime` 对象、早于窗口起点时保留窗口起点，且非法格式抛 ValueError。"""
+    base_profile = load_profile("ug_a_prod")
+
+    # 1. 早于 window_days=1 窗口起点的字符串下限：保留更晚的 window_start
+    past_str_profile = deepcopy(base_profile)
+    past_str_profile.raw["monitor"]["shadow_launch_time"] = "2020-01-01 00:00:00"
+    cur_str = _RecordingCursor(anchor_min_id=160000)
+    fetch_shadow_daily_bundle(
+        profile=past_str_profile,
+        version="ug_t89_90_91_a_credit_v2.0.0",
+        env="prod",
+        since=None,
+        window_days=1,
+        conn=_RecordingConn(cur_str),
+    )
+    assert cur_str.queries[0][1]["since"] > "2020-01-01 00:00:00"
+
+    # 2. datetime 对象（如 PyYAML 未加引号自动解析）同样可正确格式化并比较
+    past_dt_profile = deepcopy(base_profile)
+    past_dt_profile.raw["monitor"]["shadow_launch_time"] = datetime(2020, 1, 1, 0, 0, 0)
+    cur_dt = _RecordingCursor(anchor_min_id=160000)
+    fetch_shadow_daily_bundle(
+        profile=past_dt_profile,
+        version="ug_t89_90_91_a_credit_v2.0.0",
+        env="prod",
+        since=None,
+        window_days=1,
+        conn=_RecordingConn(cur_dt),
+    )
+    assert cur_dt.queries[0][1]["since"] > "2020-01-01 00:00:00"
+
+    # 3. 非法时间格式字符串立即抛出 ValueError，避免静默忽略配置错误
+    bad_profile = deepcopy(base_profile)
+    bad_profile.raw["monitor"]["shadow_launch_time"] = "not-a-timestamp"
+    with pytest.raises(ValueError):
+        fetch_shadow_daily_bundle(
+            profile=bad_profile,
+            version="ug_t89_90_91_a_credit_v2.0.0",
+            env="prod",
+            since=None,
+            window_days=7,
+            conn=_RecordingConn(_RecordingCursor(anchor_min_id=160000)),
+        )

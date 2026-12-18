@@ -213,3 +213,6 @@ monitor:
   rollout_env_prefix: UG_A_CARD
   rollout_salt: ug_a_prod_salt_2026
   default_challenger_version: ug_t89_90_91_a_credit_v2.0.0
+  # 各 Shadow 挑战者版本的线上实际切换起点（数据库原生时间）；未显式传 --since 时用于 --window-days 滚动窗口下限截断，避免上线首周混入切换前主路造成覆盖率假报警
+  shadow_launch_time:
+    ug_t89_90_91_a_credit_v2.0.0: "2026-12-13 15:13:37"

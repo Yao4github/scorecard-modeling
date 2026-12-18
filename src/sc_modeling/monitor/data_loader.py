@@ -370,6 +370,41 @@ def _resolve_primary_anchor_id(
     return int(fb_min_id) if fb_min_id is not None else None
 
 
+def _normalize_naive_dt_str(raw: Any) -> str | None:
+    """将配置中的上线时间（字符串或 YAML 自动解析的 datetime）标准化为无时区时间串。
+
+    入参：
+    - `raw`: `None`、`datetime` 实例或 ISO/MySQL 时间字符串。
+
+    返回：
+    - 标准化后的 `"YYYY-MM-DD HH:MM:SS"` 字符串；当 `raw` 为 `None` 或空串时返回 `None`。
+
+    异常：
+    - 非法时间格式字符串直接抛出 `ValueError`，确保配置错误在抽数前快速暴露。
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    text = str(raw).strip()
+    if not text:
+        return None
+    return datetime.fromisoformat(text).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _resolve_shadow_launch_time(mon_cfg: dict[str, Any], version: str) -> str | None:
+    """从 Profile `monitor` 配置解析指定挑战者版本的线上切换时间下限。
+
+    支持两种声明形式：
+    1. 字典映射：`shadow_launch_time: {<version>: "YYYY-MM-DD HH:MM:SS"}`（仅命中版本生效）；
+    2. 单值时间：`shadow_launch_time: "YYYY-MM-DD HH:MM:SS"`（对该卡种全部版本生效）。
+    """
+    raw = mon_cfg.get("shadow_launch_time")
+    if isinstance(raw, dict):
+        return _normalize_naive_dt_str(raw.get(version))
+    return _normalize_naive_dt_str(raw)
+
+
 def fetch_shadow_daily_bundle(
     profile: CardProfile,
     version: str,
@@ -400,10 +435,17 @@ def fetch_shadow_daily_bundle(
     primary_time_fallback_by_id: bool = bool(scope["primary_time_fallback_by_id"])
     enable_ng_crc_replay: bool = bool(scope["enable_ng_crc_replay"])
 
-    # 严格按数据库原生时间字符串构造过滤窗口，不擅自加减 UTC+8 偏移
-    resolved_since = since or (
-        datetime.now(UTC).replace(tzinfo=None) - timedelta(days=window_days)
-    ).strftime("%Y-%m-%d %H:%M:%S")
+    # 严格按数据库原生时间字符串构造过滤窗口，不擅自加减 UTC+8 偏移；
+    # 显式传入 since 时原样保留；走 window_days 滚动窗口时若配置了 shadow_launch_time 则做下限截断，
+    # 避免新版本上线首周混入切换前旧主路流量导致覆盖率假报警。
+    if since:
+        resolved_since = since
+    else:
+        window_start = (
+            datetime.now(UTC).replace(tzinfo=None) - timedelta(days=window_days)
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        launch_floor = _resolve_shadow_launch_time(mon_cfg, version)
+        resolved_since = max(window_start, launch_floor) if launch_floor is not None else window_start
 
     until_clause = " AND create_time < %(until)s" if until else ""
     base_params: dict[str, Any] = {
