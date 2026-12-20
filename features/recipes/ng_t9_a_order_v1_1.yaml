@@ -144,6 +144,9 @@ numeric_features:
 
 woe_categorical_features:
   # --- 保留自 v1.0.0 的 2 项折内平滑 WoE 类别特征 ---
+  # 已知业务变更（2026-12 确认）：NG 租户 9 已彻底关闭 OPay 渠道，导致 order_apply.bank_name 分布发生永久性结构切换；
+  # 线上监控见 woe_cat_apply_bank_name 局部高 shap_psi 属已知渠道切换（TRAFFIC_MIX_SHIFT），非 ETL 故障；
+  # 下一代（V1.2/V2）重训须在无 OPay 稳态窗口重估或消融剔除该特征。
   - name: woe_cat_apply_bank_name
     raw_col: cat_apply_bank_name
     cn_name: 当笔收款银行名称WoE

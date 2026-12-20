@@ -208,6 +208,7 @@ monitor:
   credit_result_table: rcp_product_credit
   order_table: order_apply
   shadow_is_new_values: [1, 2]
+  # 已知业务变更：租户 9 已彻底关闭 OPay 渠道，关注 woe_cat_bank_name（order_apply.bank_name）已知渠道结构漂移（TRAFFIC_MIX_SHIFT），勿误判为 ETL 故障
   default_challenger_version: ng_t9_c_collect_v1.0.0
   daily_thresholds:
     min_shadow_coverage_green: 0.98
