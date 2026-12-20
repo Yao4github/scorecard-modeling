@@ -236,6 +236,8 @@ numeric_features:
   risk_direction: +
   monotone_constraint: 0
 woe_categorical_features:
+# 已知业务变更（2026-12 确认）：NG 租户 9 已彻底关闭 OPay 渠道，order_apply.bank_name 发生长期结构性变化；
+# 监控若见 woe_cat_bank_name 局部高漂移属已知渠道切换（TRAFFIC_MIX_SHIFT），后续重训须在无 OPay 稳态窗口重估或消融该特征。
 - name: woe_cat_bank_name
   raw_col: cat_bank_name
   cn_name: 收款银行名称(折内WoE)

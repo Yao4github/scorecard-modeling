@@ -83,3 +83,12 @@ description: >-
 - **唯一合规写法**：
   1. **拆分 `COALESCE` 双单列索引子查询**：将主匹配 `radar_dt_phill_customer_202411.kyc_msisdn = CONCAT('256', RIGHT(oa.user_phone, 9))` 与兜底 `radar_dt_phill_customer_202411.kyc_id_num = oa.id_card` 拆分为 `COALESCE((SELECT ... WHERE kyc_msisdn = ... LIMIT 1), (SELECT ... WHERE kyc_id_num = ... LIMIT 1))`，严禁对大表索引列套用 `RIGHT()` 等函数（由 [sql_lint.py](../../../src/sc_modeling/pit/sql_lint.py) Gate 1 规则 `UNINDEXED_LARGE_TABLE_OR` / `FUNCTION_ON_INDEXED_COLUMN` 自动拦截）；
   2. **强制注入服务端会话超时**：所有只读连接（[extractor.py](../../../src/sc_modeling/data/extractor.py) 与 [data_loader.py](../../../src/sc_modeling/monitor/data_loader.py)）建立时必须下发 `init_command="SET SESSION max_execution_time = <ms>"`（默认对齐 `read_timeout * 1000`，支持 `SC_DB_MAX_EXECUTION_TIME_MS` 显式配置）。
+
+---
+
+## 9. NG 租户 9（E4moni）彻底关闭 OPay 渠道后的 `order_apply.bank_name` 结构断层
+
+- **业务变更机制**：租户 `9`（E4moni）已彻底关闭 **OPay** 收款/放款渠道，历史样本中 `order_apply.bank_name` 含大量 OPay 记录，而当前及未来线上客群已完全无 OPay 通道，形成跨期分布断崖与 WoE 映射偏移。
+- **建模与特征工程准则**：
+  1. 后续新建或重训租户 `9` 提单/贷后模型（如 `ng_t9_a_order` V2、`ng_t9_b_order`、`ng_t9_c_collect` V2）涉及 `order_apply.bank_name` 时，严禁不加区分地将关闭 OPay 前的历史银行 WoE 直接外推至无 OPay 的线上客群；
+  2. 须在关闭后的稳态窗口重新评估 `order_apply.bank_name` 有效信息量与月度覆盖/PSI 稳定性，或通过消融决定降权/剔除银行名称类别特征。
