@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -252,8 +253,12 @@ def test_ug_a_daily_coverage_with_null_primary_model_and_no_data_shadow() -> Non
 
 
 def test_default_primary_model_filter_remains_strict() -> None:
-    """验证未开启兼容开关的 Profile（如 `ug_b_adjust`）仍仅执行 3 条 SQL 且严格过滤 `model = %(primary_model)s`。"""
-    profile = load_profile("ug_b_adjust")
+    """验证未开启兼容开关且存在现役主模型的 UG Profile 仍仅执行 3 条 SQL 且严格过滤 `model = %(primary_model)s`。"""
+    base_profile = load_profile("ug_b_adjust")
+    # 因 ug_b_adjust 已迁入 CREDIT_FINISHED（online_primary_model: none），仅在测试副本上恢复主模型名以验证默认严格过滤契约
+    raw_copy = deepcopy(base_profile.raw)
+    raw_copy.setdefault("monitor", {})["online_primary_model"] = "b_ug_modelv1"
+    profile = replace(base_profile, raw=raw_copy)
     b_cur = _RecordingCursor(anchor_min_id=12345)
     fetch_shadow_daily_bundle(
         profile=profile,

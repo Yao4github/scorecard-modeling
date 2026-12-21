@@ -175,15 +175,22 @@ def _plot_vintage_monotonicity_and_swap(vintage_report: dict[str, Any] | None, o
     ax1.legend(fontsize=8)
     ax1.grid(alpha=0.25)
 
-    swap = target_h.get("swap_set_primary") or {}
-    in_br = float(swap.get("swap_in_bad_rate") or 0.0) * 100.0
-    out_br = float(swap.get("swap_out_bad_rate") or 0.0) * 100.0
-    in_n = int(swap.get("swap_in_count") or 0)
-    out_n = int(swap.get("swap_out_count") or 0)
-    ax2.bar([f"Swap-In\n(n={in_n})", f"Swap-Out\n(n={out_n})"], [in_br, out_br], color=["#10B981", "#EF4444"], width=0.5)
-    ax2.set_ylabel("Bad Rate (%)")
-    ax2.set_title("03b Swap-In (Shadow Pass) vs Swap-Out (Shadow Reject)")
-    ax2.grid(axis="y", alpha=0.25)
+    # 独立挑战者模式（无现役主模型）跳过空 Swap-Set 柱状图，避免误画 0% 对比
+    swap = target_h.get("swap_set_primary")
+    if swap is None:
+        ax2.text(0.5, 0.5, "Standalone Challenger\n(No Primary Model / Swap-Set N/A)", ha="center", va="center")
+        ax2.set_title("03b Swap-In vs Swap-Out (N/A - Standalone)")
+        ax2.set_xticks([])
+        ax2.set_yticks([])
+    else:
+        in_br = float(swap.get("swap_in_bad_rate") or 0.0) * 100.0
+        out_br = float(swap.get("swap_out_bad_rate") or 0.0) * 100.0
+        in_n = int(swap.get("swap_in_count") or 0)
+        out_n = int(swap.get("swap_out_count") or 0)
+        ax2.bar([f"Swap-In\n(n={in_n})", f"Swap-Out\n(n={out_n})"], [in_br, out_br], color=["#10B981", "#EF4444"], width=0.5)
+        ax2.set_ylabel("Bad Rate (%)")
+        ax2.set_title("03b Swap-In (Shadow Pass) vs Swap-Out (Shadow Reject)")
+        ax2.grid(axis="y", alpha=0.25)
 
     fig.tight_layout()
     fig.savefig(out_path)

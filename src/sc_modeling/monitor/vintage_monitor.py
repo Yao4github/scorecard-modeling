@@ -84,16 +84,29 @@ def _evaluate_single_horizon(
     horizon: int,
     as_of_date: date,
     swap_quantile: float,
+    has_primary_model: bool = True,
 ) -> dict[str, Any]:
-    """针对单个逾期窗口（如 FPD1/FPD7/FPD15）执行严格成熟过滤与主/影对照评估。"""
+    """针对单个逾期窗口（如 FPD1/FPD7/FPD15）执行严格成熟过滤与指标评估。
+
+    处理策略：
+    - `has_primary_model=True`（有现役主模型）：同步要求 `primary_prob` 与 `shadow_prob` 非空，
+      在同一批成熟订单上公平对比主/影 KS、AUC、5 分箱单调性与 Swap-Set；
+    - `has_primary_model=False`（`online_primary_model: none` 独立全量锚点，如 `CREDIT_FINISHED`）：
+      仅要求 `shadow_prob` 非空，完整保留 `primary_prob IS NULL` 的新锚点成熟订单，
+      避免将迁移前残留的旧主分样本混算成全量对照基准。
+    """
     due_dates = pd.to_datetime(df["first_must_refund_time"], errors="coerce").dt.date
     mature_mask = due_dates.notna() & ((due_dates + timedelta(days=horizon)) < as_of_date)
     sub = df[mature_mask].copy()
 
-    # 同步过滤主/影概率缺失的无效行，保证同一批样本公平对比
-    sub["p_pri"] = pd.to_numeric(sub["primary_prob"], errors="coerce")
+    # Step 1: 按是否存在现役主模型分流缺失过滤口径
     sub["p_sha"] = pd.to_numeric(sub["shadow_prob"], errors="coerce")
-    sub = sub.dropna(subset=["p_pri", "p_sha"]).copy()
+    if has_primary_model:
+        sub["p_pri"] = pd.to_numeric(sub["primary_prob"], errors="coerce")
+        sub = sub.dropna(subset=["p_pri", "p_sha"]).copy()
+    else:
+        # 独立挑战者模式：保留所有 shadow_prob 有效的成熟订单（含 primary_prob 为 NULL 的全量客群）
+        sub = sub.dropna(subset=["p_sha"]).copy()
 
     if len(sub) == 0:
         return {
@@ -111,21 +124,37 @@ def _evaluate_single_horizon(
             "swap_set_top30": None,
         }
 
+    # Step 2: 始终计算挑战者自身区分度、校准偏差与 5 分箱单调性
     overdue = pd.to_numeric(sub["overdue_days"], errors="coerce").fillna(0.0)
     y = (overdue >= horizon).astype(np.int64).to_numpy()
-    p_pri = sub["p_pri"].to_numpy(dtype=np.float64)
     p_sha = sub["p_sha"].to_numpy(dtype=np.float64)
 
     m_chall = compute_metrics(y, p_sha)
-    m_champ = compute_metrics(y, p_pri)
     mean_pred_sha = float(np.mean(p_sha))
     calib_gap = abs(mean_pred_sha - float(m_chall["bad_rate"]))
-
     mono_chall = _check_bin_monotonicity(sub["p_sha"], y, q=5)
-    mono_champ = _check_bin_monotonicity(sub["p_pri"], y, q=5)
 
-    swap_primary = _compute_swap_set_at_quantile(y, p_pri, p_sha, reject_quantile=swap_quantile)
-    swap_top30 = _compute_swap_set_at_quantile(y, p_pri, p_sha, reject_quantile=0.70)
+    # Step 3: 仅在存在现役主模型时计算主模型指标、Lift 与 Swap-Set 对照
+    if has_primary_model:
+        p_pri = sub["p_pri"].to_numpy(dtype=np.float64)
+        m_champ = compute_metrics(y, p_pri)
+        mono_champ = _check_bin_monotonicity(sub["p_pri"], y, q=5)
+        swap_primary = _compute_swap_set_at_quantile(y, p_pri, p_sha, reject_quantile=swap_quantile)
+        swap_top30 = _compute_swap_set_at_quantile(y, p_pri, p_sha, reject_quantile=0.70)
+        champ_payload: dict[str, Any] | None = {
+            **m_champ,
+            "mean_pred_prob": round(float(np.mean(p_pri)), 5),
+        }
+        ks_lift: float | None = round(m_chall["ks"] - m_champ["ks"], 5)
+        auc_lift: float | None = round(m_chall["auc"] - m_champ["auc"], 5)
+    else:
+        # 显式置空对照字段，杜绝把迁移前残留旧主分样本混算成全量主模型对照
+        champ_payload = None
+        ks_lift = None
+        auc_lift = None
+        mono_champ = {"bins": [], "inverted": False, "top_minus_bottom": None}
+        swap_primary = None
+        swap_top30 = None
 
     return {
         "horizon": horizon,
@@ -135,12 +164,9 @@ def _evaluate_single_horizon(
             **m_chall,
             "mean_pred_prob": round(mean_pred_sha, 5),
         },
-        "metrics_champion": {
-            **m_champ,
-            "mean_pred_prob": round(float(np.mean(p_pri)), 5),
-        },
-        "ks_lift_vs_champion": round(m_chall["ks"] - m_champ["ks"], 5),
-        "auc_lift_vs_champion": round(m_chall["auc"] - m_champ["auc"], 5),
+        "metrics_champion": champ_payload,
+        "ks_lift_vs_champion": ks_lift,
+        "auc_lift_vs_champion": auc_lift,
         "calibration_gap_challenger": round(calib_gap, 5),
         "monotonicity_challenger": mono_chall,
         "monotonicity_champion": mono_champ,
@@ -176,14 +202,26 @@ def evaluate_vintage_monitor_frame(
     mon_cfg = profile.monitor_config
     vth = dict(mon_cfg.get("vintage_thresholds", {}))
 
+    # 提前解析现役主模型口径：与 daily_monitor / data_loader 保持一致，兼容无主模型独立锚点场景
+    champion_version = str(
+        mon_cfg.get("online_primary_model")
+        or profile.raw.get("champion", {}).get("version", "")
+    ).strip()
+    has_primary_model = bool(champion_version and champion_version.lower() != "none")
+
     min_samples = int(vth.get("min_mature_samples", 300))
     min_ks_lift = float(vth.get("min_ks_lift_vs_champion", 0.01))
     max_ks_drop = float(vth.get("max_ks_drop_vs_champion", -0.01))
     swap_quantile = float(vth.get("swap_cutoff_quantile", 0.80))
     max_calib_gap = float(vth.get("max_calibration_gap", 0.08))
     canary_pct = int(vth.get("canary_target_pct", 20))
+    # 独立挑战者模式（online_primary_model == "none"）可选门禁参数，向后兼容旧 YAML 配置
+    min_standalone_ks = float(vth.get("min_standalone_ks", 0.10))
+    min_standalone_auc = float(vth.get("min_standalone_auc", 0.58))
+    reject_standalone_ks = float(vth.get("reject_standalone_ks", 0.05))
+    reject_standalone_auc = float(vth.get("reject_standalone_auc", 0.53))
 
-    # Step 1: 逐个窗口执行严格成熟过滤与同源对比
+    # Step 1: 逐个窗口执行严格成熟过滤与指标评估（无主模型时仅过滤 shadow_prob 非空）
     horizon_results: dict[str, dict[str, Any]] = {}
     if joined_df.empty:
         for h in horizons:
@@ -208,6 +246,7 @@ def evaluate_vintage_monitor_frame(
                 horizon=int(h),
                 as_of_date=ref_date,
                 swap_quantile=swap_quantile,
+                has_primary_model=has_primary_model,
             )
             horizon_results[f"fpd{h}"] = res_h
 
@@ -234,9 +273,39 @@ def evaluate_vintage_monitor_frame(
     # Step 3: 确定性晋级裁判（FPD15 正式考核 + FPD7 快速参考双轨）
     def _judge_horizon(h_res: dict[str, Any]) -> tuple[str, list[str]]:
         reasons: list[str] = []
-        ks_lift = h_res.get("ks_lift_vs_champion")
         calib = h_res.get("calibration_gap_challenger")
         mono_inv = bool((h_res.get("monotonicity_challenger") or {}).get("inverted", False))
+
+        # 分支 A：无现役主模型（独立挑战者模式），直接依据挑战者自身区分度、单调性与校准偏差裁判
+        if not has_primary_model:
+            m_chall = h_res.get("metrics_challenger") or {}
+            chall_ks = m_chall.get("ks")
+            chall_auc = m_chall.get("auc")
+
+            if mono_inv:
+                reasons.append("独立挑战者 5 分箱坏账率存在严重倒挂，拒绝放量")
+                return "REJECT", reasons
+            if chall_ks is not None and chall_ks < reject_standalone_ks:
+                reasons.append(f"独立挑战者 KS={chall_ks:.4f} < 退化红线 {reject_standalone_ks:.4f}")
+                return "REJECT", reasons
+            if chall_auc is not None and chall_auc < reject_standalone_auc:
+                reasons.append(f"独立挑战者 AUC={chall_auc:.4f} < 退化红线 {reject_standalone_auc:.4f}")
+                return "REJECT", reasons
+
+            pass_flags = True
+            if chall_ks is None or chall_ks < min_standalone_ks:
+                pass_flags = False
+                reasons.append(f"独立挑战者 KS={chall_ks} 未达晋级线 {min_standalone_ks:.4f}")
+            if chall_auc is None or chall_auc < min_standalone_auc:
+                pass_flags = False
+                reasons.append(f"独立挑战者 AUC={chall_auc} 未达晋级线 {min_standalone_auc:.4f}")
+            if calib is not None and calib > max_calib_gap:
+                pass_flags = False
+                reasons.append(f"校准偏差 {calib:.4f} > {max_calib_gap:.4f}")
+            return ("PASS" if pass_flags else "OBSERVE"), reasons
+
+        # 分支 B：存在现役主模型，保持原有同源主/影 Lift 与 Swap-Set 裁判逻辑
+        ks_lift = h_res.get("ks_lift_vs_champion")
         swap = h_res.get("swap_set_primary") or {}
         in_br = swap.get("swap_in_bad_rate")
         out_br = swap.get("swap_out_bad_rate")
@@ -296,12 +365,20 @@ def evaluate_vintage_monitor_frame(
             decision = f"PROMOTE_TO_CANARY_{canary_pct}"
             overall_status = "GREEN"
             ready_to_promote = True
-            decision_reasons.append("FPD15（及 FPD7）全部满足 KS Lift、Swap-Set、单调性与校准门禁")
+            if has_primary_model:
+                decision_reasons.append("FPD15（及 FPD7）全部满足 KS Lift、Swap-Set、单调性与校准门禁")
+            else:
+                decision_reasons.append("FPD15（及 FPD7）全部满足独立挑战者 KS、AUC、单调性与校准门禁（无现役主模型）")
         elif not fpd15_ready and fpd7_ready and verdict_7 == "PASS":
             decision = f"PROMOTE_TO_CANARY_{canary_pct}_PROVISIONAL"
             overall_status = "GREEN"
             ready_to_promote = True
-            decision_reasons.append(f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过全部放量门禁（FPD15 尚在累积中，可先开临时灰度）")
+            if has_primary_model:
+                decision_reasons.append(f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过全部放量门禁（FPD15 尚在累积中，可先开临时灰度）")
+            else:
+                decision_reasons.append(
+                    f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过独立挑战者 KS、AUC、单调性与校准门禁（无现役主模型，FPD15 尚在累积中，可先开临时灰度）"
+                )
         else:
             decision = "HOLD_OBSERVE"
             overall_status = "YELLOW"
@@ -320,10 +397,6 @@ def evaluate_vintage_monitor_frame(
             },
         }
 
-    champion_version = str(
-        mon_cfg.get("online_primary_model")
-        or profile.raw.get("champion", {}).get("version", "")
-    )
     exit_code = STATUS_TO_EXIT_CODE[overall_status]
     report: dict[str, Any] = {
         "passed": overall_status == "GREEN",
@@ -381,8 +454,10 @@ def evaluate_vintage_monitor_frame(
                     "rollout_decision": decision,
                     "ready_to_promote": ready_to_promote,
                     "fpd7_n": fpd7.get("mature_count", 0),
+                    "fpd7_ks": (fpd7.get("metrics_challenger") or {}).get("ks"),
                     "fpd7_ks_lift": fpd7.get("ks_lift_vs_champion"),
                     "fpd15_n": fpd15.get("mature_count", 0),
+                    "fpd15_ks": (fpd15.get("metrics_challenger") or {}).get("ks"),
                     "fpd15_ks_lift": fpd15.get("ks_lift_vs_champion"),
                 },
             },
