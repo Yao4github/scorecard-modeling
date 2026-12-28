@@ -50,9 +50,16 @@ FROM order_apply AS oa
 LEFT JOIN user_info AS ui
     ON ui.id = oa.user_id
     AND ui.create_time <= oa.create_time
+-- 使用相关子查询仅取提单前最新一条快照，避免多版本 report_id 快照造成 order_id 行翻倍
 LEFT JOIN rcp_crc_risk_control_features AS crc_feat
-    ON crc_feat.bvn_number = oa.bvn_no
-    AND crc_feat.created_at < oa.create_time
+    ON crc_feat.id = (
+        SELECT f2.id
+        FROM rcp_crc_risk_control_features AS f2
+        WHERE f2.bvn_number = oa.bvn_no
+          AND f2.created_at < oa.create_time
+        ORDER BY f2.created_at DESC, f2.id DESC
+        LIMIT 1
+    )
 LEFT JOIN rcp_crc_report AS crc_rep
     ON crc_rep.id = (
         SELECT r2.id

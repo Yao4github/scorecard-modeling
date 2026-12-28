@@ -47,9 +47,16 @@ LEFT JOIN user_extra AS ue
     ON ue.user_id = oa.user_id
 LEFT JOIN user_base_info AS ubi
     ON ubi.user_id = oa.user_id
+-- 使用相关子查询仅取提单前最新一条快照，避免多版本 report_id 快照造成 order_id 行翻倍
 LEFT JOIN rcp_crc_risk_control_features AS crc
-    ON crc.bvn_number = oa.bvn_no
-    AND crc.created_at < oa.create_time
+    ON crc.id = (
+        SELECT f2.id
+        FROM rcp_crc_risk_control_features AS f2
+        WHERE f2.bvn_number = oa.bvn_no
+          AND f2.created_at < oa.create_time
+        ORDER BY f2.created_at DESC, f2.id DESC
+        LIMIT 1
+    )
 LEFT JOIN collection_record AS cr_last
     ON cr_last.id = (
         SELECT cr2.id
