@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -713,3 +713,97 @@ def test_fetch_shadow_daily_bundle_ng_crc_batch_stratified_replay() -> None:
     # 验证 5 张底表均仅通过批量 IN 查询执行各 1 次（共 5 次而非 3*5=15 次）
     crc_queries = [s for s in fake_cur.executed_sqls if "rcp_crc_" in s or "FROM user_info" in s]
     assert len(crc_queries) == 5
+
+
+def test_monitor_diagnose_vintage_fallback_channel_and_daily() -> None:
+    """验证 vintage 诊断在 FPD15=0 时自动回退 FPD7 渠道切片并跨目录配对最新 daily_report.json。"""
+    profile = load_profile("ng_a_credit")
+    version_dir = profile.tmp_root / "monitor" / profile.scoped_dir_name("ng_a_credit_track_a_v1")
+
+    # Step 1: 写入兄弟 daily_* 运行目录的 daily_report.json（含完整漂移与 Parity 信息）
+    daily_run_id = "daily_20261228T000000Z_pair01"
+    daily_dir = version_dir / daily_run_id
+    daily_dir.mkdir(parents=True, exist_ok=True)
+    (daily_dir / "daily_report.json").write_text(
+        json.dumps(
+            {
+                "run_id": daily_run_id,
+                "generated_at": datetime.now(UTC).isoformat(),
+                "status": "GREEN",
+                "traffic": {"shadow_coverage_ratio": 1.0},
+                "score_drift": {"score_psi": 0.0184},
+                "online_parity": {"passed": True},
+                "feature_csi": [{"feature": "crc_new_inquiry_3m_cnt", "csi": 0.09, "status": "GREEN"}],
+                "feature_score_drift": [{"feature": "crc_new_inquiry_3m_cnt", "shap_psi": 0.05}],
+                "alerts": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Step 2: 写入 vintage_* 目录，其中 mature_fpd15 全为 0，但 mature_fpd7 在多渠道上有成熟坏账标签
+    vintage_run_id = "vintage_20261228T020000Z_diag01"
+    vintage_dir = version_dir / vintage_run_id
+    vintage_dir.mkdir(parents=True, exist_ok=True)
+    samples_df = pd.DataFrame(
+        {
+            "order_id": list(range(1, 21)),
+            "gad_source": ["3.0"] * 10 + ["UNKNOWN"] * 10,
+            "shadow_prob": [0.45] * 20,
+            "mature_fpd15": [0] * 20,
+            "label_fpd15": [0] * 20,
+            "mature_fpd7": [1] * 20,
+            "label_fpd7": [1, 0] * 5 + [1, 1, 0, 0, 1] * 2,
+        }
+    )
+    samples_path = vintage_dir / "vintage_samples.parquet"
+    samples_df.to_parquet(samples_path, index=False)
+    (vintage_dir / "vintage_report.json").write_text(
+        json.dumps(
+            {
+                "status": "RED",
+                "rollout_decision": "REJECT_PROMOTE",
+                "samples_path": str(samples_path),
+                "horizons": {
+                    "fpd15": {"horizon": 15, "horizon_name": "fpd15", "mature_count": 0},
+                    "fpd7": {
+                        "horizon": 7,
+                        "horizon_name": "fpd7",
+                        "mature_count": 20,
+                        "monotonicity_challenger": {
+                            "bins": [
+                                {"label": "Q1", "bad_rate": 0.6},
+                                {"label": "Q5", "bad_rate": 0.4},
+                            ]
+                        },
+                        "swap_set_primary": {
+                            "swap_in_count": 4,
+                            "swap_in_bad_rate": 0.75,
+                            "swap_out_count": 4,
+                            "swap_out_bad_rate": 0.25,
+                        },
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Step 3: 执行诊断并断言窗口回退、兄弟 daily_report 配对与 4 张 PNG 完整性
+    pkt = run_monitor_diagnose(
+        profile=profile,
+        version="ng_a_credit_track_a_v1",
+        run_id=vintage_run_id,
+    )
+    assert pkt["daily_summary"] is not None
+    assert pkt["daily_summary"]["source_run_id"] == daily_run_id
+    assert pkt["daily_summary"]["score_psi"] == 0.0184
+    assert pkt["daily_summary"]["parity_passed"] is True
+    assert len(pkt["channel_slices"]) == 2
+    assert all(
+        ch["horizon"] == "fpd7" and ch["mature_count"] == 10 and ch["bad_rate"] is not None
+        for ch in pkt["channel_slices"]
+    )
+    for item in pkt["visual_review_checklist"]:
+        p = Path(item["path"])
+        assert p.exists() and p.stat().st_size > 1000

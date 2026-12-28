@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -198,18 +198,101 @@ def _plot_vintage_monotonicity_and_swap(vintage_report: dict[str, Any] | None, o
     return out_path
 
 
+def _resolve_paired_daily_report(
+    version_dir: Path,
+    ledger_rows: list[dict[str, Any]],
+    max_age_days: int = 7,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """在 `vintage_*` 独立诊断时，从同版本目录配对最近 `max_age_days` 天内的 `daily_report.json`。
+
+    查找顺序：
+    1. 优先倒序遍历 `ledger_rows` 中 `command == "monitor-daily"` 的记录，定位 `version_dir / run_id / "daily_report.json"`；
+    2. 若账本未命中，回退倒序扫描 `version_dir.glob("daily_*/daily_report.json")`；
+    3. 若报告含 `generated_at` 且超过 `max_age_days` 天则跳过（合成单测未填 `generated_at` 时直接放行）。
+    """
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+
+    # Step 1: 优先从监控账本倒序提取最新 monitor-daily 运行目录
+    for rec in reversed(ledger_rows):
+        if rec.get("command") != "monitor-daily":
+            continue
+        rid = str(rec.get("run_id") or "").strip()
+        if not rid:
+            continue
+        cand = version_dir / rid / "daily_report.json"
+        if cand not in seen and cand.exists():
+            candidates.append(cand)
+            seen.add(cand)
+
+    # Step 2: 账本未命中时扫描同版本兄弟 daily_* 目录（按目录名时间戳倒序）
+    if version_dir.exists():
+        for cand in sorted(version_dir.glob("daily_*/daily_report.json"), reverse=True):
+            if cand not in seen and cand.exists():
+                candidates.append(cand)
+                seen.add(cand)
+
+    cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
+    for cand in candidates:
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        gen_raw = data.get("generated_at")
+        if isinstance(gen_raw, str) and gen_raw.strip():
+            try:
+                gen_dt = datetime.fromisoformat(gen_raw.replace("Z", "+00:00"))
+                if gen_dt.tzinfo is None:
+                    gen_dt = gen_dt.replace(tzinfo=UTC)
+                if gen_dt < cutoff:
+                    continue
+            except ValueError:
+                pass
+        return data, cand.parent.name
+
+    return None, None
+
+
 def _analyze_channel_slices(samples_df: pd.DataFrame | None) -> list[dict[str, Any]]:
-    """按 `user_install_attribution.gad_source` 统计渠道切片样本量、影子均值与成熟坏账率。"""
+    """按 `user_install_attribution.gad_source` 统计渠道切片样本量、影子均值与成熟坏账率。
+
+    窗口回退策略：
+    1. 按 `fpd15 -> fpd7 -> fpd1 -> unpaid_7d -> unpaid_14d -> unpaid_3d` 顺序，
+       优先选用首个存在成熟样本（`mature_* == 1` 至少 1 条）的窗口列；
+    2. 若全部窗口均尚无成熟样本，回退至首个存在的标签列（兼容冷启动全 0 场景）。
+    """
     if samples_df is None or samples_df.empty or "gad_source" not in samples_df.columns:
         return []
     work = samples_df.copy()
     work["channel"] = work["gad_source"].fillna("UNKNOWN").astype(str).replace({"": "UNKNOWN"})
-    label_col = next(
-        (c for c in ("label_fpd15", "label_fpd7", "label_fpd1", "label_unpaid_7d", "label_unpaid_14d", "label_unpaid_3d") if c in work.columns),
-        None,
+    candidate_cols = (
+        "label_fpd15",
+        "label_fpd7",
+        "label_fpd1",
+        "label_unpaid_7d",
+        "label_unpaid_14d",
+        "label_unpaid_3d",
     )
+
+    # Step 1: 优先选择首个确有成熟样本的标签窗口，避免 FPD15=0 时遮蔽已成熟的 FPD7/FPD1
+    label_col: str | None = None
+    for col in candidate_cols:
+        if col not in work.columns:
+            continue
+        mc = col.replace("label_", "mature_", 1)
+        if mc in work.columns and (pd.to_numeric(work[mc], errors="coerce") == 1).any():
+            label_col = col
+            break
+
+    # Step 2: 若所有候选窗口均无成熟样本，回退至首个存在的标签列
+    if label_col is None:
+        label_col = next((c for c in candidate_cols if c in work.columns), None)
+
     # 使用 replace 而非 split("_")[1]，避免截断 label_unpaid_7d 等多段窗口列名
     mature_col = label_col.replace("label_", "mature_", 1) if label_col else None
+    horizon_name = label_col.replace("label_", "", 1) if label_col else None
 
     rows: list[dict[str, Any]] = []
     for ch, grp in work.groupby("channel", observed=False):
@@ -225,6 +308,7 @@ def _analyze_channel_slices(samples_df: pd.DataFrame | None) -> list[dict[str, A
         rows.append(
             {
                 "channel": str(ch),
+                "horizon": horizon_name,
                 "total_count": n_total,
                 "mature_count": mature_n,
                 "mean_shadow_prob": round(float(p_sha.mean()), 4) if len(p_sha) > 0 else None,
@@ -252,10 +336,17 @@ def _plot_channel_slice(channel_rows: list[dict[str, Any]], out_path: Path) -> P
         (float(r["bad_rate"]) * 100.0) if r.get("bad_rate") is not None else (float(r.get("mean_shadow_prob") or 0.0) * 100.0)
         for r in top
     ]
-    metric_name = "Bad Rate (%)" if any(r.get("bad_rate") is not None for r in top) else "Mean Shadow Prob (%)"
+    has_bad_rate = any(r.get("bad_rate") is not None for r in top)
+    metric_name = "Bad Rate (%)" if has_bad_rate else "Mean Shadow Prob (%)"
+    horizon_tag = next((str(r["horizon"]).upper() for r in top if r.get("horizon")), None)
+    title = (
+        f"04 Channel Slice Heterogeneity ({horizon_tag}, user_install_attribution.gad_source)"
+        if has_bad_rate and horizon_tag
+        else "04 Channel Slice Heterogeneity (user_install_attribution.gad_source)"
+    )
     ax.bar(labels, vals, color="#6366F1", width=0.55)
     ax.set_ylabel(metric_name)
-    ax.set_title("04 Channel Slice Heterogeneity (user_install_attribution.gad_source)")
+    ax.set_title(title)
     ax.tick_params(axis="x", labelsize=8)
     ax.grid(axis="y", alpha=0.25)
     fig.tight_layout()
@@ -285,8 +376,13 @@ def run_monitor_diagnose(
     d_path = daily_report_path or (run_dir / "daily_report.json")
     v_path = vintage_report_path or (run_dir / "vintage_report.json")
 
+    ledger_rows = load_monitor_ledger(profile, version=version, limit=30)
     daily_rep = json.loads(d_path.read_text(encoding="utf-8")) if d_path.exists() else None
     vintage_rep = json.loads(v_path.read_text(encoding="utf-8")) if v_path.exists() else None
+    paired_daily_run_id: str | None = None
+    # 当对独立 vintage_* 目录诊断且未显式指定 daily_report_path 时，自动配对同版本近 7 日最新 daily_report.json
+    if daily_rep is None and daily_report_path is None and vintage_rep is not None:
+        daily_rep, paired_daily_run_id = _resolve_paired_daily_report(run_dir.parent, ledger_rows)
 
     samples_df: pd.DataFrame | None = None
     samples_path = (vintage_rep or {}).get("samples_path")
@@ -295,7 +391,6 @@ def run_monitor_diagnose(
     elif (run_dir / "vintage_samples.parquet").exists():
         samples_df = pd.read_parquet(run_dir / "vintage_samples.parquet")
 
-    ledger_rows = load_monitor_ledger(profile, version=version, limit=30)
     channel_rows = _analyze_channel_slices(samples_df)
 
     # Step 1: 渲染 4 张诊断图
@@ -379,6 +474,7 @@ def run_monitor_diagnose(
         ],
         "channel_slices": channel_rows,
         "daily_summary": {
+            "source_run_id": paired_daily_run_id or (daily_rep or {}).get("run_id"),
             "status": (daily_rep or {}).get("status"),
             "score_psi": ((daily_rep or {}).get("score_drift") or {}).get("score_psi"),
             "coverage_ratio": ((daily_rep or {}).get("traffic") or {}).get("shadow_coverage_ratio"),

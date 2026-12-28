@@ -141,8 +141,10 @@ def test_bvn_vintage_avoids_collation_join_and_applies_strict_pit() -> None:
     for sql, _ in cur.queries:
         assert "s2.bvn_no = oa.bvn_no" not in sql
         assert "JOIN rcp_risk_score_shadow_log" not in sql
-    # ng_a_credit 未声明 order_is_first，不应追加 oa.is_first 过滤
+    # ng_a_credit 未声明 order_is_first，不应追加 oa.is_first 过滤；但已显式排除 EXTENSION 展期子单
     assert "oa.is_first" not in cur.queries[1][0]
+    assert "COALESCE(UPPER(oa.loan_type), 'NORMAL') NOT IN (%(excl_lt_0)s)" in cur.queries[1][0]
+    assert cur.queries[1][1]["excl_lt_0"] == "EXTENSION"
 
     assert cur.queries[1][1]["effective_since"] == "2026-12-11 08:00:00"
     assert len(df) == 1
