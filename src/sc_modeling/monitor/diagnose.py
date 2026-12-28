@@ -133,7 +133,7 @@ def _plot_vintage_monotonicity_and_swap(vintage_report: dict[str, Any] | None, o
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.3), dpi=140)
     horizons = (vintage_report or {}).get("horizons") or {}
     target_h = None
-    for key in ("fpd15", "fpd7", "fpd1"):
+    for key in ("fpd15", "fpd7", "fpd1", "unpaid_7d", "unpaid_14d", "unpaid_3d"):
         if key in horizons and int((horizons[key] or {}).get("mature_count", 0)) > 0:
             target_h = horizons[key]
             break
@@ -204,8 +204,12 @@ def _analyze_channel_slices(samples_df: pd.DataFrame | None) -> list[dict[str, A
         return []
     work = samples_df.copy()
     work["channel"] = work["gad_source"].fillna("UNKNOWN").astype(str).replace({"": "UNKNOWN"})
-    label_col = next((c for c in ("label_fpd15", "label_fpd7", "label_fpd1") if c in work.columns), None)
-    mature_col = f"mature_{label_col.split('_')[1]}" if label_col else None
+    label_col = next(
+        (c for c in ("label_fpd15", "label_fpd7", "label_fpd1", "label_unpaid_7d", "label_unpaid_14d", "label_unpaid_3d") if c in work.columns),
+        None,
+    )
+    # 使用 replace 而非 split("_")[1]，避免截断 label_unpaid_7d 等多段窗口列名
+    mature_col = label_col.replace("label_", "mature_", 1) if label_col else None
 
     rows: list[dict[str, Any]] = []
     for ch, grp in work.groupby("channel", observed=False):

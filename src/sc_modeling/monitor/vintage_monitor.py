@@ -79,24 +79,60 @@ def _check_bin_monotonicity(prob: pd.Series, y: np.ndarray, q: int = 5) -> dict[
     }
 
 
+def _format_horizon_name(horizon: int, is_collect: bool) -> str:
+    """按业务锚点生成标准窗口名称：贷后催收 C 卡返回 `unpaid_{h}d`，贷前卡返回 `fpd{h}`。"""
+    return f"unpaid_{int(horizon)}d" if is_collect else f"fpd{int(horizon)}"
+
+
+def _compute_collect_horizon_labels(
+    df: pd.DataFrame,
+    horizon: int,
+) -> np.ndarray:
+    """计算贷后催收 C 卡在 `T_dpd1 + horizon` 观察窗结束时是否仍未结清（1=未结清坏样本，0=已结清）。
+
+    优先级：
+    1. 若输入数据帧已预置 `label_unpaid_{horizon}d`，直接使用；
+    2. 若包含 `settled_time`（生产真实路径，由 `order_repay` 同源计算），按 `settled_time < DATE(first_must_refund_time) + 1 + horizon` 判定；
+    3. 兜底：仅有 `overdue_days` 时取 `overdue_days >= 1 + horizon`。
+    """
+    h = int(horizon)
+    precomputed_col = f"label_unpaid_{h}d"
+    if precomputed_col in df.columns:
+        return pd.to_numeric(df[precomputed_col], errors="coerce").fillna(1).astype(np.int64).to_numpy()
+    if "settled_time" in df.columns:
+        # 与 spine.sql 中 TIMESTAMP(DATE_ADD(DATE(first_must_refund_time), INTERVAL 1 + h DAY)) 数学等价
+        t_end = pd.to_datetime(df["first_must_refund_time"], errors="coerce").dt.normalize() + pd.Timedelta(days=1 + h)
+        settled_ts = pd.to_datetime(df["settled_time"], errors="coerce")
+        settled_in_window = settled_ts.notna() & t_end.notna() & (settled_ts < t_end)
+        return (~settled_in_window).astype(np.int64).to_numpy()
+    overdue = pd.to_numeric(df["overdue_days"], errors="coerce").fillna(0.0)
+    return (overdue >= (1 + h)).astype(np.int64).to_numpy()
+
+
 def _evaluate_single_horizon(
     df: pd.DataFrame,
     horizon: int,
     as_of_date: date,
     swap_quantile: float,
     has_primary_model: bool = True,
+    is_collect: bool = False,
 ) -> dict[str, Any]:
-    """针对单个逾期窗口（如 FPD1/FPD7/FPD15）执行严格成熟过滤与指标评估。
+    """针对单个逾期/回款观察窗口（贷前 FPD1/7/15 或贷后 unpaid_3d/7d/14d）执行严格成熟过滤与指标评估。
 
     处理策略：
+    - `is_collect=True`（贷后催收 C 卡）：成熟条件为 `DATE(first_must_refund_time) + 1 + horizon < as_of_date`
+      （即 `T_dpd1 + horizon < as_of_date`），标签优先基于 `order_repay` 同源 `settled_time`；
     - `has_primary_model=True`（有现役主模型）：同步要求 `primary_prob` 与 `shadow_prob` 非空，
       在同一批成熟订单上公平对比主/影 KS、AUC、5 分箱单调性与 Swap-Set；
-    - `has_primary_model=False`（`online_primary_model: none` 独立全量锚点，如 `CREDIT_FINISHED`）：
-      仅要求 `shadow_prob` 非空，完整保留 `primary_prob IS NULL` 的新锚点成熟订单，
-      避免将迁移前残留的旧主分样本混算成全量对照基准。
+    - `has_primary_model=False`（`online_primary_model: none` 独立全量锚点）：
+      仅要求 `shadow_prob` 非空，完整保留 `primary_prob IS NULL` 的新锚点成熟订单。
     """
+    h = int(horizon)
+    h_name = _format_horizon_name(h, is_collect)
     due_dates = pd.to_datetime(df["first_must_refund_time"], errors="coerce").dt.date
-    mature_mask = due_dates.notna() & ((due_dates + timedelta(days=horizon)) < as_of_date)
+    # C 卡观察起点为 T_dpd1 = due_date + 1 天，因此须再加 horizon 天才满观察窗
+    mature_offset = (1 + h) if is_collect else h
+    mature_mask = due_dates.notna() & ((due_dates + timedelta(days=mature_offset)) < as_of_date)
     sub = df[mature_mask].copy()
 
     # Step 1: 按是否存在现役主模型分流缺失过滤口径
@@ -110,8 +146,8 @@ def _evaluate_single_horizon(
 
     if len(sub) == 0:
         return {
-            "horizon": horizon,
-            "horizon_name": f"fpd{horizon}",
+            "horizon": h,
+            "horizon_name": h_name,
             "mature_count": 0,
             "metrics_challenger": None,
             "metrics_champion": None,
@@ -124,9 +160,12 @@ def _evaluate_single_horizon(
             "swap_set_top30": None,
         }
 
-    # Step 2: 始终计算挑战者自身区分度、校准偏差与 5 分箱单调性
-    overdue = pd.to_numeric(sub["overdue_days"], errors="coerce").fillna(0.0)
-    y = (overdue >= horizon).astype(np.int64).to_numpy()
+    # Step 2: 始终计算挑战者自身区分度、校准偏差与 5 分箱单调性（bad_is_1：1=坏/未结清）
+    if is_collect:
+        y = _compute_collect_horizon_labels(sub, h)
+    else:
+        overdue = pd.to_numeric(sub["overdue_days"], errors="coerce").fillna(0.0)
+        y = (overdue >= h).astype(np.int64).to_numpy()
     p_sha = sub["p_sha"].to_numpy(dtype=np.float64)
 
     m_chall = compute_metrics(y, p_sha)
@@ -157,8 +196,8 @@ def _evaluate_single_horizon(
         swap_top30 = None
 
     return {
-        "horizon": horizon,
-        "horizon_name": f"fpd{horizon}",
+        "horizon": h,
+        "horizon_name": h_name,
         "mature_count": int(len(sub)),
         "metrics_challenger": {
             **m_chall,
@@ -222,12 +261,14 @@ def evaluate_vintage_monitor_frame(
     reject_standalone_auc = float(vth.get("reject_standalone_auc", 0.53))
 
     # Step 1: 逐个窗口执行严格成熟过滤与指标评估（无主模型时仅过滤 shadow_prob 非空）
+    is_collect = str(profile.anchor_type).strip().lower() == "post_loan_collect"
     horizon_results: dict[str, dict[str, Any]] = {}
     if joined_df.empty:
         for h in horizons:
-            horizon_results[f"fpd{h}"] = {
+            h_name = _format_horizon_name(int(h), is_collect)
+            horizon_results[h_name] = {
                 "horizon": int(h),
-                "horizon_name": f"fpd{h}",
+                "horizon_name": h_name,
                 "mature_count": 0,
                 "metrics_challenger": None,
                 "metrics_champion": None,
@@ -247,8 +288,9 @@ def evaluate_vintage_monitor_frame(
                 as_of_date=ref_date,
                 swap_quantile=swap_quantile,
                 has_primary_model=has_primary_model,
+                is_collect=is_collect,
             )
-            horizon_results[f"fpd{h}"] = res_h
+            horizon_results[res_h["horizon_name"]] = res_h
 
     # Step 2: 检查近 7 天 daily 账本是否存在未解除的 RED 工程/漂移告警
     daily_red_runs: list[str] = []
@@ -332,10 +374,12 @@ def evaluate_vintage_monitor_frame(
             reasons.append(f"校准偏差 {calib:.4f} > {max_calib_gap:.4f}")
         return ("PASS" if pass_flags else "OBSERVE"), reasons
 
-    fpd7 = horizon_results.get("fpd7", {"mature_count": 0})
-    fpd15 = horizon_results.get("fpd15", {"mature_count": 0})
-    fpd7_ready = int(fpd7.get("mature_count", 0)) >= min_samples
-    fpd15_ready = int(fpd15.get("mature_count", 0)) >= min_samples
+    # 解析主考核晋级窗口：贷后催收 C 卡默认单窗口 [7]（unpaid_7d），贷前卡默认双窗口 [7, 15]（fpd7/fpd15）
+    raw_promo_horizons = vth.get("primary_promotion_horizons")
+    if isinstance(raw_promo_horizons, (list, tuple)) and raw_promo_horizons:
+        promo_horizons = sorted({int(x) for x in raw_promo_horizons})
+    else:
+        promo_horizons = [7] if is_collect else [7, 15]
 
     decision = "HOLD_INSUFFICIENT_SAMPLE"
     overall_status = "GREEN"
@@ -347,42 +391,82 @@ def evaluate_vintage_monitor_frame(
         decision = "BLOCK_BY_DAILY_RED"
         overall_status = "RED"
         decision_reasons.append(f"近 7 天存在 monitor-daily RED 告警（{', '.join(daily_red_runs)}），禁止放量")
-    elif not fpd7_ready and not fpd15_ready:
-        decision = "HOLD_INSUFFICIENT_SAMPLE"
-        overall_status = "GREEN"
-        decision_reasons.append(
-            f"成熟样本未满门槛（FPD7={fpd7.get('mature_count', 0)}, FPD15={fpd15.get('mature_count', 0)} < {min_samples}），继续累积"
-        )
-    else:
-        verdict_15, reasons_15 = _judge_horizon(fpd15) if fpd15_ready else ("NA", [])
-        verdict_7, reasons_7 = _judge_horizon(fpd7) if fpd7_ready else ("NA", [])
-
-        if verdict_15 == "REJECT" or verdict_7 == "REJECT":
-            decision = "REJECT_PROMOTE"
-            overall_status = "RED"
-            decision_reasons.extend(reasons_15 + reasons_7)
-        elif fpd15_ready and verdict_15 == "PASS" and (not fpd7_ready or verdict_7 == "PASS"):
-            decision = f"PROMOTE_TO_CANARY_{canary_pct}"
+    elif len(promo_horizons) == 1:
+        # 单主窗口晋级路径（如 C 卡 unpaid_7d）
+        h_main_key = _format_horizon_name(promo_horizons[0], is_collect)
+        h_main = horizon_results.get(h_main_key, {"mature_count": 0})
+        h_main_n = int(h_main.get("mature_count", 0))
+        if h_main_n < min_samples:
+            decision = "HOLD_INSUFFICIENT_SAMPLE"
             overall_status = "GREEN"
-            ready_to_promote = True
-            if has_primary_model:
-                decision_reasons.append("FPD15（及 FPD7）全部满足 KS Lift、Swap-Set、单调性与校准门禁")
-            else:
-                decision_reasons.append("FPD15（及 FPD7）全部满足独立挑战者 KS、AUC、单调性与校准门禁（无现役主模型）")
-        elif not fpd15_ready and fpd7_ready and verdict_7 == "PASS":
-            decision = f"PROMOTE_TO_CANARY_{canary_pct}_PROVISIONAL"
-            overall_status = "GREEN"
-            ready_to_promote = True
-            if has_primary_model:
-                decision_reasons.append(f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过全部放量门禁（FPD15 尚在累积中，可先开临时灰度）")
-            else:
-                decision_reasons.append(
-                    f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过独立挑战者 KS、AUC、单调性与校准门禁（无现役主模型，FPD15 尚在累积中，可先开临时灰度）"
-                )
+            decision_reasons.append(
+                f"成熟样本未满门槛（{h_main_key.upper()}={h_main_n} < {min_samples}），继续累积"
+            )
         else:
-            decision = "HOLD_OBSERVE"
-            overall_status = "YELLOW"
-            decision_reasons.extend(reasons_15 + reasons_7)
+            verdict_main, reasons_main = _judge_horizon(h_main)
+            if verdict_main == "REJECT":
+                decision = "REJECT_PROMOTE"
+                overall_status = "RED"
+                decision_reasons.extend(reasons_main)
+            elif verdict_main == "PASS":
+                decision = f"PROMOTE_TO_CANARY_{canary_pct}"
+                overall_status = "GREEN"
+                ready_to_promote = True
+                if has_primary_model:
+                    decision_reasons.append(
+                        f"{h_main_key.upper()} 满足 KS Lift、Swap-Set、单调性与校准门禁"
+                    )
+                else:
+                    decision_reasons.append(
+                        f"{h_main_key.upper()} 满足独立挑战者 KS、AUC、单调性与校准门禁（无现役主模型）"
+                    )
+            else:
+                decision = "HOLD_OBSERVE"
+                overall_status = "YELLOW"
+                decision_reasons.extend(reasons_main)
+    else:
+        # 双主窗口晋级路径（贷前卡保持既有 fpd7 / fpd15 逻辑 100% 不变）
+        fpd7 = horizon_results.get("fpd7", {"mature_count": 0})
+        fpd15 = horizon_results.get("fpd15", {"mature_count": 0})
+        fpd7_ready = int(fpd7.get("mature_count", 0)) >= min_samples
+        fpd15_ready = int(fpd15.get("mature_count", 0)) >= min_samples
+
+        if not fpd7_ready and not fpd15_ready:
+            decision = "HOLD_INSUFFICIENT_SAMPLE"
+            overall_status = "GREEN"
+            decision_reasons.append(
+                f"成熟样本未满门槛（FPD7={fpd7.get('mature_count', 0)}, FPD15={fpd15.get('mature_count', 0)} < {min_samples}），继续累积"
+            )
+        else:
+            verdict_15, reasons_15 = _judge_horizon(fpd15) if fpd15_ready else ("NA", [])
+            verdict_7, reasons_7 = _judge_horizon(fpd7) if fpd7_ready else ("NA", [])
+
+            if verdict_15 == "REJECT" or verdict_7 == "REJECT":
+                decision = "REJECT_PROMOTE"
+                overall_status = "RED"
+                decision_reasons.extend(reasons_15 + reasons_7)
+            elif fpd15_ready and verdict_15 == "PASS" and (not fpd7_ready or verdict_7 == "PASS"):
+                decision = f"PROMOTE_TO_CANARY_{canary_pct}"
+                overall_status = "GREEN"
+                ready_to_promote = True
+                if has_primary_model:
+                    decision_reasons.append("FPD15（及 FPD7）全部满足 KS Lift、Swap-Set、单调性与校准门禁")
+                else:
+                    decision_reasons.append("FPD15（及 FPD7）全部满足独立挑战者 KS、AUC、单调性与校准门禁（无现役主模型）")
+            elif not fpd15_ready and fpd7_ready and verdict_7 == "PASS":
+                decision = f"PROMOTE_TO_CANARY_{canary_pct}_PROVISIONAL"
+                overall_status = "GREEN"
+                ready_to_promote = True
+                if has_primary_model:
+                    decision_reasons.append(f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过全部放量门禁（FPD15 尚在累积中，可先开临时灰度）")
+                else:
+                    decision_reasons.append(
+                        f"FPD7 成熟样本={fpd7.get('mature_count')} 已通过独立挑战者 KS、AUC、单调性与校准门禁（无现役主模型，FPD15 尚在累积中，可先开临时灰度）"
+                    )
+            else:
+                decision = "HOLD_OBSERVE"
+                overall_status = "YELLOW"
+                decision_reasons.extend(reasons_15 + reasons_7)
 
     if ready_to_promote:
         rollout_prefix = str(mon_cfg.get("rollout_env_prefix", "NG_A_CARD")).strip() or "NG_A_CARD"
@@ -423,18 +507,25 @@ def evaluate_vintage_monitor_frame(
         report_path = out_dir / "vintage_report.json"
         report["report_path"] = str(report_path)
 
-        # 落盘脱敏样本切片供 monitor-diagnose 进行渠道切片与单调曲线绘制
+        # 落盘脱敏样本切片（剔除明文 bvn_no 与 nin）供 monitor-diagnose 进行渠道切片与单调曲线绘制
         if not joined_df.empty:
             snap = joined_df.copy()
             if "bvn_no" in snap.columns:
                 snap["bvn_masked"] = snap["bvn_no"].map(mask_bvn)
                 snap = snap.drop(columns=["bvn_no"])
+            if "nin" in snap.columns:
+                snap = snap.drop(columns=["nin"])
             due_dates = pd.to_datetime(snap["first_must_refund_time"], errors="coerce").dt.date
             overdue = pd.to_numeric(snap["overdue_days"], errors="coerce").fillna(0.0)
             for h in horizons:
                 hi = int(h)
-                snap[f"mature_fpd{hi}"] = (due_dates.notna() & ((due_dates + timedelta(days=hi)) < ref_date)).astype(int)
-                snap[f"label_fpd{hi}"] = (overdue >= hi).astype(int)
+                h_name = _format_horizon_name(hi, is_collect)
+                mature_offset = (1 + hi) if is_collect else hi
+                snap[f"mature_{h_name}"] = (due_dates.notna() & ((due_dates + timedelta(days=mature_offset)) < ref_date)).astype(int)
+                if is_collect:
+                    snap[f"label_{h_name}"] = _compute_collect_horizon_labels(snap, hi)
+                else:
+                    snap[f"label_{h_name}"] = (overdue >= hi).astype(int)
             samples_path = out_dir / "vintage_samples.parquet"
             snap.to_parquet(samples_path, index=False)
             report["samples_path"] = str(samples_path)
@@ -442,6 +533,31 @@ def evaluate_vintage_monitor_frame(
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if write_ledger:
+        summary_payload: dict[str, Any] = {
+            "rollout_decision": decision,
+            "ready_to_promote": ready_to_promote,
+        }
+        if is_collect:
+            for h in horizons:
+                h_name = _format_horizon_name(int(h), True)
+                h_res = horizon_results.get(h_name, {})
+                h_metrics = h_res.get("metrics_challenger") or {}
+                summary_payload[f"{h_name}_n"] = h_res.get("mature_count", 0)
+                summary_payload[f"{h_name}_ks"] = h_metrics.get("ks")
+                summary_payload[f"{h_name}_auc"] = h_metrics.get("auc")
+        else:
+            fpd7_s = horizon_results.get("fpd7", {"mature_count": 0})
+            fpd15_s = horizon_results.get("fpd15", {"mature_count": 0})
+            summary_payload.update(
+                {
+                    "fpd7_n": fpd7_s.get("mature_count", 0),
+                    "fpd7_ks": (fpd7_s.get("metrics_challenger") or {}).get("ks"),
+                    "fpd7_ks_lift": fpd7_s.get("ks_lift_vs_champion"),
+                    "fpd15_n": fpd15_s.get("mature_count", 0),
+                    "fpd15_ks": (fpd15_s.get("metrics_challenger") or {}).get("ks"),
+                    "fpd15_ks_lift": fpd15_s.get("ks_lift_vs_champion"),
+                }
+            )
         ledger_path = append_monitor_ledger(
             profile,
             {
@@ -450,16 +566,7 @@ def evaluate_vintage_monitor_frame(
                 "version": version,
                 "status": overall_status,
                 "exit_code": exit_code,
-                "summary": {
-                    "rollout_decision": decision,
-                    "ready_to_promote": ready_to_promote,
-                    "fpd7_n": fpd7.get("mature_count", 0),
-                    "fpd7_ks": (fpd7.get("metrics_challenger") or {}).get("ks"),
-                    "fpd7_ks_lift": fpd7.get("ks_lift_vs_champion"),
-                    "fpd15_n": fpd15.get("mature_count", 0),
-                    "fpd15_ks": (fpd15.get("metrics_challenger") or {}).get("ks"),
-                    "fpd15_ks_lift": fpd15.get("ks_lift_vs_champion"),
-                },
+                "summary": summary_payload,
             },
         )
         report["ledger_path"] = str(ledger_path)
