@@ -4,7 +4,8 @@ description: >-
   Use when authoring or debugging PIT SQL spines, Parquet/SQL timestamp transforms,
   entity graph aggregations, or cross-table monitoring queries in scorecard-modeling to
   avoid Pandas 2.0 datetime64[us] thousand-second skew, early coverage cliffs, MySQL 1267
-  errors, multi-tenant user_id graph dilution, NetEase storage unit skew, unindexed lookups, and UG YoPayment status=77 multi-part settlement skew.
+  errors, multi-tenant user_id graph dilution, NetEase storage unit skew, unindexed lookups,
+  UG YoPayment status=77 multi-part settlement skew, and user_location_record -> device_risk_record migration cliffs.
 ---
 
 # PIT 特征工程与跨表查询避坑指南
@@ -92,3 +93,14 @@ description: >-
 - **建模与特征工程准则**：
   1. 后续新建或重训租户 `9` 提单/贷后模型（如 `ng_t9_a_order` V2、`ng_t9_b_order`、`ng_t9_c_collect` V2）涉及 `order_apply.bank_name` 时，严禁不加区分地将关闭 OPay 前的历史银行 WoE 直接外推至无 OPay 的线上客群；
   2. 须在关闭后的稳态窗口重新评估 `order_apply.bank_name` 有效信息量与月度覆盖/PSI 稳定性，或通过消融决定降权/剔除银行名称类别特征。
+
+---
+
+## 10. 定位数据由 `user_location_record` 迁至 `device_risk_record` 的双源兼容红线
+
+- **业务迁移事实（2026-11 起）**：`XYCLoan` 新上报接口 `POST /device/uploadDeviceRiskData` 统一落表 `device_risk_record`（主表含标量与定位 JSON）与 `device_risk_detail`（大 JSON 附表）。NG 租户 `9` 自 `2026-11-20 14:32:49` 起彻底停止向 `user_location_record` 写库（租户 `8` / `200` 同步骤降 `99.7%–99.9%`，`2026-12` 全月仅 `16` / `86` 条）；UG 租户 `85 / 89 / 90 / 91` 亦已于 `2026-12` 启动测试写入。仅查旧表 `user_location_record` 会导致新客定位特征（如 `d6_has_pre_credit_loc`、`d6_loc_distinct_city_cnt`）与定位规则（`REJ_11` / `REJ_08`）全面失效。
+- **唯一合规双源口径**：
+  1. 离线 `data/pit_sql/*/domain_*location.sql` 必须采用 `user_location_record` 与 `device_risk_record` 的 **`UNION ALL` 双源合并**（新表分支强制过滤 `device_risk_record.tenant_id = oa.tenant_id` 与 `device_risk_record.location_status = 'OK'`，并使用 `-drr.id AS location_record_id` 避免主键冲突）；
+  2. 新表字段映射：`locality` 取 `NULLIF(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.result.locality'))), ''), 'null')`，`admin_area` 取 `$.result.adminArea`，`country_name` 取 `$.result.countryName`，`gps_provider_type` 取 `$.provider`，`mock_location_flag` 综合 `device_risk_record.is_mock_settings_on = 1` 与 `LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.isMock')), '')) = 'true'`，`h3_index` / `parent_h3_index` / `gps_accuracy_meters` / `grid_distance_meters` 直取标量列；
+  3. **严禁在 SQL 字符串字面量中出现 `'ORDER_SUCCESS'`**（防止触发 Gate 1 `FORBIDDEN_DEVICE_RISK_STEP`），统一依赖严格 PIT 时间截断（`device_risk_record.create_time < / <= anchor_time` 且在 30/90 天窗口内）隔离授信/提单后记录；
+  4. **双仓同源门禁**：`scorecard-ng` 线上 ETL（`ng_t9_fraud_pre_v1.0.0` 及预防性兼容 UG 3 处定位查询）必须同步改造为 `device_risk_record` + `user_location_record` 双源合并，避免 Train-Serve Skew。

@@ -56,6 +56,7 @@ allowed_tables:
   - user_wallet_account
   - user_emergent_contact_info
   - netease_device_risk_check_result
+  - device_risk_record
   - user_device_update_log
   - user_app_instance_id_update_log
   - user_location_record
@@ -69,7 +70,6 @@ allowed_tables:
 anchor_forbidden_tables:
   - face_compare_record
   - user_wallet_acgetmsisdnkycinfo
-  - device_risk_record
   - device_risk_detail
   - device_app_feature
 
@@ -156,6 +156,7 @@ pit_rules:
     - user_wallet_account
     - user_emergent_contact_info
     - netease_device_risk_check_result
+    - device_risk_record
     - user_device_update_log
     - user_app_instance_id_update_log
     - user_location_record
@@ -164,6 +165,7 @@ pit_rules:
     - radar_dt_phill_customer_202411
   device_tables:
     - netease_device_risk_check_result
+    - device_risk_record
   anchor_forbidden_columns: []
   forbidden_string_literals_with_device_risk:
     - ORDER_SUCCESS
@@ -229,7 +231,7 @@ domains:
     tier: Tier-1
     join_key: order_id
     granularity: one_to_many
-    description: "T_order 前 30 天 user_location_record 定位与 H3 轨迹（2026-05+ 稳态覆盖）"
+    description: "T_order 前 30 天双源定位与 H3 轨迹（user_location_record + device_risk_record OK，2026-05+ 稳态覆盖）"
   co_debt:
     sql_path: data/pit_sql/ug_a_order/domain_co_debt.sql
     tier: Tier-1

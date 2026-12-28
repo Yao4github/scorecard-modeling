@@ -52,6 +52,7 @@ allowed_tables:
   - user_loan_info
   - user_install_attribution
   - netease_device_risk_check_result
+  - device_risk_record
   - user_location_record
   - user_device_update_log
   - user_app_instance_id_update_log
@@ -64,7 +65,6 @@ anchor_forbidden_tables:
   - user_emergent_contact_info
   - user_wallet_account
   - user_wallet_acgetmsisdnkycinfo
-  - device_risk_record
   - device_risk_detail
   - device_app_feature
 
@@ -118,6 +118,7 @@ forbidden_feature_columns:
 pit_rules:
   detail_tables:
     - netease_device_risk_check_result
+    - device_risk_record
     - user_location_record
     - user_install_attribution
     - user_loan_info
@@ -127,6 +128,7 @@ pit_rules:
     - order_repay
   device_tables:
     - netease_device_risk_check_result
+    - device_risk_record
   anchor_forbidden_columns:
     - order_apply.liveness_score
     - order_apply.machine_review_time
@@ -189,7 +191,7 @@ domains:
     tier: Tier-1
     join_key: order_id
     granularity: one_to_many
-    description: "授信前 30 天 user_location_record GPS 轨迹（须严守覆盖率断崖门禁）"
+    description: "授信前 30 天双源 GPS 轨迹（user_location_record + device_risk_record OK，须严守覆盖率断崖门禁）"
   momo_context:
     sql_path: data/pit_sql/ug_pre_fraud/domain_momo_context.sql
     tier: Analysis-Only

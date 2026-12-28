@@ -46,6 +46,7 @@ allowed_tables:
   - user_loan_info
   - user_install_attribution
   - netease_device_risk_check_result
+  - device_risk_record
   - user_location_record
   - user_device_update_log
   - user_app_instance_id_update_log
@@ -96,6 +97,7 @@ pit_rules:
   detail_tables:
     - user_install_attribution
     - netease_device_risk_check_result
+    - device_risk_record
     - user_location_record
     - user_loan_info
     - user_device_update_log
@@ -105,6 +107,7 @@ pit_rules:
     - order_repay
   device_tables:
     - netease_device_risk_check_result
+    - device_risk_record
   anchor_forbidden_columns:
     - order_apply.liveness_score
     - order_apply.machine_review_time
@@ -167,7 +170,7 @@ domains:
     tier: Tier-1
     join_key: order_id
     granularity: one_to_many
-    description: "UG pre-credit 30d user_location_record GPS & H3 history"
+    description: "UG pre-credit 30d dual-source (user_location_record + device_risk_record OK) GPS & H3 history"
 
 cv_protocol:
   n_time_folds: 3

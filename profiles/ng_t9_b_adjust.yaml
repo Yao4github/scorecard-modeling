@@ -40,6 +40,7 @@ allowed_tables:
   - order_repay
   - rcp_product_credit
   - netease_device_risk_check_result
+  - device_risk_record
   - user_device_update_log
   - user_app_instance_id_update_log
   - user_location_record
@@ -54,7 +55,6 @@ anchor_forbidden_tables:
   - face_compare_record
   - user_mono_account
   - user_bank_statement_transaction
-  - device_risk_record
   - device_risk_detail
   - device_app_feature
 
@@ -95,6 +95,7 @@ pit_rules:
     - order_repay
     - rcp_product_credit
     - netease_device_risk_check_result
+    - device_risk_record
     - user_device_update_log
     - user_app_instance_id_update_log
     - user_location_record
@@ -103,6 +104,7 @@ pit_rules:
     - rcp_crc_report
   device_tables:
     - netease_device_risk_check_result
+    - device_risk_record
   anchor_forbidden_columns:
     - order_apply.liveness_score
     - order_apply.machine_review_time
@@ -154,7 +156,7 @@ domains:
     tier: Tier-1
     join_key: order_id
     granularity: one_to_many
-    description: "90d user_location_record GPS & H3 history <= T_settle"
+    description: "90d dual-source (user_location_record + device_risk_record OK) GPS & H3 history <= T_settle"
   co_debt:
     sql_path: data/pit_sql/ng_t9_b_adjust/domain_co_debt.sql
     tier: Tier-1
