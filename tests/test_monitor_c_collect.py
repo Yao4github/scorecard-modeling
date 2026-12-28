@@ -153,7 +153,14 @@ def test_fetch_daily_bundle_c_collect_ng_and_ug() -> None:
         assert "is_new IN" in sql
         assert sorted(v for k, v in params.items() if k.startswith("isnew_")) == [1, 2]
         assert sorted(v for k, v in params.items() if k.startswith("tid_")) == exp_tids
-        assert params["since"] >= "2026-12-16 10:15:00"
+        # NG 业务时间 08:15:00 (WAT) 自动 +2h 换算为 shadow_since >= 10:15:00 (EAT)；UG 零偏移保持 since >= 10:15:00
+        if card_id == "ng_t9_c_collect":
+            assert params["since"] >= "2026-12-16 08:15:00"
+            assert params["shadow_since"] >= "2026-12-16 10:15:00"
+            assert "create_time >= %(shadow_since)s" in sql
+        else:
+            assert params["since"] >= "2026-12-16 10:15:00"
+            assert "shadow_since" not in params
 
 
 def test_fetch_vintage_bundle_c_collect_join_and_repay() -> None:

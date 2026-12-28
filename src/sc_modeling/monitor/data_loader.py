@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -476,6 +476,39 @@ def _resolve_shadow_launch_time(mon_cfg: dict[str, Any], version: str) -> str | 
     return _normalize_naive_dt_str(raw)
 
 
+# 业务时区相对 UTC 的固定小时偏移（NG/UG 均无夏令时）：
+# - NG（尼日利亚 / E4moni）：Africa/Lagos（UTC+1）
+# - UG（乌干达 / Yeloan）：Africa/Kampala（UTC+3，与生产库 uganda_db 默认时区一致）
+_COUNTRY_TZ_OFFSET_HOURS: dict[str, int] = {
+    "NG": 1,
+    "UG": 3,
+}
+
+
+def resolve_country_tz_offset_hours(country: str) -> int:
+    """返回目标国业务时区相对 UTC 的固定小时偏移（NG -> 1, UG -> 3, 其他兜底 0）。"""
+    return int(_COUNTRY_TZ_OFFSET_HOURS.get(str(country).strip().upper(), 0))
+
+
+def now_in_country_tz(country: str) -> datetime:
+    """返回目标国业务时区当前无时区时间（严禁直接使用宿主机 Asia/Shanghai UTC+8 时间）。"""
+    offset_hours = resolve_country_tz_offset_hours(country)
+    return datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=offset_hours)
+
+
+def today_in_country_tz(country: str) -> date:
+    """返回目标国业务时区当日日期（用于 Vintage 成熟窗口判定，防止跨非洲午夜提前判成熟）。"""
+    return now_in_country_tz(country).date()
+
+
+def _shift_naive_dt_str(dt_str: str, delta_seconds: int) -> str:
+    """对无时区时间字符串叠加秒级偏移；`delta_seconds == 0` 时原样返回以兼容既有调用与单测。"""
+    if delta_seconds == 0:
+        return dt_str
+    base_dt = datetime.fromisoformat(dt_str.strip()).replace(tzinfo=None)
+    return (base_dt + timedelta(seconds=delta_seconds)).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def fetch_shadow_daily_bundle(
     profile: CardProfile,
     version: str,
@@ -506,18 +539,19 @@ def fetch_shadow_daily_bundle(
     primary_time_fallback_by_id: bool = bool(scope["primary_time_fallback_by_id"])
     enable_ng_crc_replay: bool = bool(scope["enable_ng_crc_replay"])
 
-    # 严格按数据库原生时间字符串构造过滤窗口，不擅自加减 UTC+8 偏移；
-    # 显式传入 since 时原样保留；走 window_days 滚动窗口时若配置了 shadow_launch_time 则做下限截断，
+    # 严格按目标国业务时区构造滚动窗口（NG=WAT UTC+1，UG=EAT UTC+3），严禁使用 UTC+0 或宿主机 UTC+8；
+    # 显式传入 since 时原样作为业务时区起点；走 window_days 滚动窗口时若配置了 shadow_launch_time 则做下限截断，
     # 避免新版本上线首周混入切换前旧主路流量导致覆盖率假报警。
     if since:
         resolved_since = since
     else:
         window_start = (
-            datetime.now(UTC).replace(tzinfo=None) - timedelta(days=window_days)
+            now_in_country_tz(profile.country) - timedelta(days=window_days)
         ).strftime("%Y-%m-%d %H:%M:%S")
         launch_floor = _resolve_shadow_launch_time(mon_cfg, version)
         resolved_since = max(window_start, launch_floor) if launch_floor is not None else window_start
 
+    tz_shift_sec = int(round(float(scope["shadow_log_tz_offset_hours"]) * 3600))
     until_clause = " AND create_time < %(until)s" if until else ""
     base_params: dict[str, Any] = {
         "shadow_model": version,
@@ -526,6 +560,18 @@ def fetch_shadow_daily_bundle(
     }
     if until:
         base_params["until"] = until
+
+    # 查询 rcp_risk_score_shadow_log.create_time 时按 -shadow_log_tz_offset_hours 自动换算至影子表时区：
+    # - UG（tz_shift_sec == 0）：直接复用 %(since)s / %(until)s，零改动既有 SQL；
+    # - NG（tz_shift_sec == -7200）：自动 +2h 对齐生产库 UTC+3 的 rcp_risk_score_shadow_log.create_time。
+    if tz_shift_sec != 0:
+        base_params["shadow_since"] = _shift_naive_dt_str(resolved_since, -tz_shift_sec)
+        shadow_time_clause = "create_time >= %(shadow_since)s"
+        if until:
+            base_params["shadow_until"] = _shift_naive_dt_str(until, -tz_shift_sec)
+            shadow_time_clause += " AND create_time < %(shadow_until)s"
+    else:
+        shadow_time_clause = f"create_time >= %(since)s{until_clause}"
 
     tid_in = _build_in_clause("tid", tenant_ids, base_params)
     is_new_in = _build_in_clause("isnew", shadow_is_new_values, base_params)
@@ -538,7 +584,7 @@ def fetch_shadow_daily_bundle(
         f"shadow_model, shadow_score, shadow_prob, shadow_feature_scores, latency_ms, create_time "
         f"FROM {shadow_table} "
         f"WHERE tenant_id IN ({tid_in}) AND is_new IN ({is_new_in}) "
-        f"AND shadow_model = %(shadow_model)s AND create_time >= %(since)s{until_clause} "
+        f"AND shadow_model = %(shadow_model)s AND {shadow_time_clause} "
         f"ORDER BY create_time ASC, id ASC"
     )
     has_primary_model = bool(primary_model and primary_model.lower() != "none")
@@ -843,14 +889,16 @@ def _fetch_post_loan_collect_vintage_bundle(
         "oa", exclude_loan_types, params, indent="              "
     )
 
+    # 外部传入的 since / until / shadow_launch_time 统一按业务时区解读，查 sl.create_time 自动换算至影子表时区
+    tz_shift_sec = int(round(float(scope["shadow_log_tz_offset_hours"]) * 3600))
     resolved_since = since if since else _resolve_shadow_launch_time(mon_cfg, version)
     time_clause = ""
     if resolved_since:
         time_clause += "\n              AND sl.create_time >= %(since)s"
-        params["since"] = resolved_since
+        params["since"] = _shift_naive_dt_str(resolved_since, -tz_shift_sec)
     if until:
         time_clause += "\n              AND sl.create_time < %(until)s"
-        params["until"] = until
+        params["until"] = _shift_naive_dt_str(until, -tz_shift_sec)
 
     sql = f"""
         SELECT
@@ -1096,7 +1144,9 @@ def fetch_shadow_vintage_bundle(
     shadow_until_clause = ""
     if until:
         shadow_until_clause = " AND create_time < %(until)s"
-        shadow_params["until"] = until
+        # NG 影子日志比业务表快 2h，提单审批锚点还需额外留出机审容差，防止窗尾订单丢匹配
+        shadow_until_delta = -tz_shift_sec + (order_tol_sec if is_order_approval else 0)
+        shadow_params["until"] = _shift_naive_dt_str(until, shadow_until_delta)
 
     shadow_logs_sql = f"""
         SELECT

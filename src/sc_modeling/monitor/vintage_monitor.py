@@ -26,7 +26,11 @@ from sc_modeling.critic.plot_diagnostics import compute_ordered_bin_rates
 from sc_modeling.gates.keep_drop_oracle import compute_metrics
 from sc_modeling.monitor.baseline import load_monitor_baseline
 from sc_modeling.monitor.daily_monitor import STATUS_TO_EXIT_CODE
-from sc_modeling.monitor.data_loader import fetch_shadow_vintage_bundle, mask_bvn
+from sc_modeling.monitor.data_loader import (
+    fetch_shadow_vintage_bundle,
+    mask_bvn,
+    today_in_country_tz,
+)
 from sc_modeling.monitor.ledger import append_monitor_ledger, load_monitor_ledger
 
 
@@ -237,7 +241,8 @@ def evaluate_vintage_monitor_frame(
     5. 其余观察期表现 -> `HOLD_OBSERVE`（`YELLOW`, 退出码 1）。
     """
     resolved_run_id = run_id or f"vintage_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
-    ref_date = as_of_date or date.today()
+    # 默认取目标国业务时区当日日期（NG=UTC+1, UG=UTC+3），严禁取宿主机 Asia/Shanghai 日期导致跨非洲午夜提前判成熟
+    ref_date = as_of_date or today_in_country_tz(profile.country)
     mon_cfg = profile.monitor_config
     vth = dict(mon_cfg.get("vintage_thresholds", {}))
 
