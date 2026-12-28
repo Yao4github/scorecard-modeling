@@ -336,6 +336,27 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
     # 兼容外部老模型写入 rcp_risk_score 时未填充 create_time（为 NULL）的场景，按同租户自增 id 锚定时间窗
     primary_time_fallback_by_id = bool(mon_cfg.get("primary_time_fallback_by_id", False))
 
+    # 影子日志表 create_time 时区对齐偏移（小时）：
+    # 生产库 uganda_db 时区为 Africa/Kampala（UTC+3），rcp_risk_score_shadow_log.create_time 走 DEFAULT CURRENT_TIMESTAMP；
+    # 而 NG 租户业务表 order_apply.create_time / order_apply.machine_review_time 为 Africa/Lagos（UTC+1），需显式 -2h 对齐。
+    raw_tz_offset = mon_cfg.get("shadow_log_tz_offset_hours")
+    if raw_tz_offset is not None:
+        shadow_log_tz_offset_hours = float(raw_tz_offset)
+    elif profile.country.upper() == "NG":
+        shadow_log_tz_offset_hours = -2.0
+    else:
+        shadow_log_tz_offset_hours = 0.0
+
+    # 提单审批锚点（order_approval）历史无 order_id 回退匹配时间容差（秒）：
+    # 线上打分发生在机审节点 order_apply.machine_review_time（通常晚于 order_apply.create_time 3~251 秒），默认 600 秒。
+    raw_order_tol = mon_cfg.get("order_approval_after_tolerance_sec")
+    if raw_order_tol is not None:
+        order_approval_after_tolerance_sec = max(0, int(raw_order_tol))
+    elif anchor_type == "order_approval":
+        order_approval_after_tolerance_sec = 600
+    else:
+        order_approval_after_tolerance_sec = 0
+
     return {
         "anchor_type": anchor_type,
         "tenant_ids": tenant_ids,
@@ -349,6 +370,8 @@ def _resolve_monitor_scope(profile: CardProfile) -> dict[str, Any]:
         "primary_time_fallback_by_id": primary_time_fallback_by_id,
         "entity_key": entity_key,
         "enable_ng_crc_replay": enable_ng_crc_replay,
+        "shadow_log_tz_offset_hours": shadow_log_tz_offset_hours,
+        "order_approval_after_tolerance_sec": order_approval_after_tolerance_sec,
     }
 
 
@@ -928,7 +951,11 @@ def fetch_shadow_vintage_bundle(
 
     强制约束：
     - 贷后催收 C 卡（`anchor_type == "post_loan_collect"`）走专用 `order_id` 精确关联与 `order_repay` 结清口径分支；
-    - 贷前卡仅取 `rcp_risk_score_shadow_log.create_time <= order_apply.create_time` 的最新一条影子打分；
+    - 提单审批卡（`anchor_type == "order_approval"`）优先按 `rcp_risk_score_shadow_log.order_id = order_apply.id`
+      精确 1:1 关联；对历史 `order_id IS NULL` 日志，按 `shadow_log_tz_offset_hours` 对齐业务时区后在
+      `[order_apply.create_time - tol, max(order_apply.create_time, order_apply.machine_review_time) + tol]` 窗口匹配；
+    - 其他贷前卡按 `shadow_log_tz_offset_hours` 对齐业务时区后，仅取 `aligned_shadow_time <= order_apply.create_time`
+      的最新一条影子打分；
     - 支持多租户 `oa.tenant_id IN (...)`、`oa.is_usernew` 过滤与按 `entity_key`（`order_id` / `user_id` / `bvn_no`）关联；
     - 若使用 `bvn_no` 关联，返回前脱敏移除完整 `bvn_no`（仅保留 `bvn_masked`）；UG 场景严禁引用 `oa.bvn_no`。
     """
@@ -952,6 +979,11 @@ def fetch_shadow_vintage_bundle(
     order_is_first: int | None = scope["order_is_first"]
     exclude_loan_types: list[str] = list(scope["exclude_loan_types"])
     entity_key: str = str(scope["entity_key"])
+    is_order_approval = scope["anchor_type"] == "order_approval"
+    tz_offset_hours = float(scope["shadow_log_tz_offset_hours"])
+    tz_shift_sec = int(round(tz_offset_hours * 3600))
+    order_tol_sec = int(scope["order_approval_after_tolerance_sec"])
+    order_null_mr_tol_sec = max(order_tol_sec, 1800)
 
     params: dict[str, Any] = {
         "order_is_usernew": order_is_usernew,
@@ -975,6 +1007,32 @@ def fetch_shadow_vintage_bundle(
         params["until"] = until
 
     if entity_key == "user_id":
+        # 提单审批锚点：优先按 order_id 精确匹配；历史无 order_id 记录按业务时区对齐后匹配机审前后容差窗口
+        if is_order_approval:
+            params["shadow_tz_shift_sec"] = tz_shift_sec
+            params["order_tol_sec"] = order_tol_sec
+            params["order_null_mr_tol_sec"] = order_null_mr_tol_sec
+            shadow_match_clause = """AND (
+                          s2.order_id = oa.id
+                          OR (
+                              s2.order_id IS NULL
+                              AND DATE_ADD(s2.create_time, INTERVAL %(shadow_tz_shift_sec)s SECOND) >= DATE_SUB(oa.create_time, INTERVAL %(order_tol_sec)s SECOND)
+                              AND DATE_ADD(s2.create_time, INTERVAL %(shadow_tz_shift_sec)s SECOND) <= CASE
+                                  WHEN oa.machine_review_time IS NOT NULL
+                                      THEN DATE_ADD(GREATEST(oa.create_time, oa.machine_review_time), INTERVAL %(order_tol_sec)s SECOND)
+                                  ELSE DATE_ADD(oa.create_time, INTERVAL %(order_null_mr_tol_sec)s SECOND)
+                              END
+                          )
+                      )"""
+            shadow_order_clause = "ORDER BY CASE WHEN s2.order_id = oa.id THEN 1 ELSE 0 END DESC, s2.create_time DESC, s2.id DESC"
+        elif tz_shift_sec != 0:
+            params["shadow_tz_shift_sec"] = tz_shift_sec
+            shadow_match_clause = "AND DATE_ADD(s2.create_time, INTERVAL %(shadow_tz_shift_sec)s SECOND) <= oa.create_time"
+            shadow_order_clause = "ORDER BY s2.create_time DESC, s2.id DESC"
+        else:
+            shadow_match_clause = "AND s2.create_time <= oa.create_time"
+            shadow_order_clause = "ORDER BY s2.create_time DESC, s2.id DESC"
+
         sql = f"""
             SELECT
                 oa.id AS order_id,
@@ -1000,8 +1058,8 @@ def fetch_shadow_vintage_bundle(
                     WHERE s2.tenant_id = oa.tenant_id
                       AND s2.user_id = oa.user_id
                       AND s2.shadow_model = %(shadow_model)s
-                      AND s2.create_time <= oa.create_time
-                    ORDER BY s2.create_time DESC, s2.id DESC
+                      {shadow_match_clause}
+                    {shadow_order_clause}
                     LIMIT 1
                 )
             LEFT JOIN {attr_table} AS uia
@@ -1045,6 +1103,7 @@ def fetch_shadow_vintage_bundle(
             id,
             tenant_id,
             user_id,
+            order_id,
             bvn_no,
             primary_model,
             primary_score,
@@ -1056,10 +1115,11 @@ def fetch_shadow_vintage_bundle(
         FROM {shadow_table}
         WHERE tenant_id IN ({shadow_tid_in})
           AND shadow_model = %(shadow_model)s
-          AND bvn_no IS NOT NULL{shadow_until_clause}
+          AND (bvn_no IS NOT NULL OR order_id IS NOT NULL){shadow_until_clause}
         ORDER BY create_time ASC, id ASC
     """
 
+    tz_delta = timedelta(seconds=tz_shift_sec)
     own_conn = conn is None
     db_conn = _open_read_only_connection(profile, env=env) if own_conn else conn
     try:
@@ -1069,18 +1129,24 @@ def fetch_shadow_vintage_bundle(
             if not shadow_rows:
                 return pd.DataFrame()
 
-            # Step 2: 计算有效订单扫描下界 max(since, min_shadow_create_time)，防止无意义扫描历史旧单
-            parsed_shadow_times = [
-                pd.to_datetime(r.get("create_time"))
-                for r in shadow_rows
-                if r.get("create_time") is not None
-            ]
-            parsed_shadow_times = [ts for ts in parsed_shadow_times if pd.notna(ts)]
+            # Step 2: 对影子日志 create_time 执行业务时区对齐后，计算订单扫描下界
+            # （提单审批锚点下界需再回退 order_tol_sec，防止首笔订单 create_time 早于机审时间几秒而被误截断）
+            parsed_shadow_times: list[pd.Timestamp] = []
+            for r in shadow_rows:
+                if r.get("create_time") is None:
+                    continue
+                raw_ts = pd.to_datetime(r.get("create_time"))
+                if pd.notna(raw_ts):
+                    parsed_shadow_times.append(raw_ts + tz_delta)
             if not parsed_shadow_times:
                 return pd.DataFrame()
             min_shadow_ts = min(parsed_shadow_times)
 
-            effective_since_ts = min_shadow_ts
+            effective_since_ts = (
+                min_shadow_ts - timedelta(seconds=order_tol_sec)
+                if is_order_approval
+                else min_shadow_ts
+            )
             if since:
                 since_ts = pd.to_datetime(since)
                 if pd.notna(since_ts) and since_ts > effective_since_ts:
@@ -1110,6 +1176,7 @@ def fetch_shadow_vintage_bundle(
                     oa.user_id AS user_id,
                     oa.bvn_no AS bvn_no,
                     oa.create_time AS order_create_time,
+                    oa.machine_review_time AS machine_review_time,
                     oa.loan_time AS loan_time,
                     oa.first_must_refund_time AS first_must_refund_time,
                     oa.overdue_days AS overdue_days,
@@ -1140,16 +1207,35 @@ def fetch_shadow_vintage_bundle(
     if not order_rows:
         return pd.DataFrame()
 
-    # Step 3: 内存按 (tenant_id, bvn_no) 建有序时间索引，对每笔放款单严格选取 create_time <= order_create_time 最新影子打分
+    # Step 3: 内存建立 (tenant_id, order_id) 精确索引与 (tenant_id, bvn_no) 时区对齐有序时间索引
+    shadow_by_order: dict[tuple[int, int], tuple[pd.Timestamp, int, dict[str, Any]]] = {}
     shadow_buckets: dict[tuple[int, str], list[tuple[pd.Timestamp, int, dict[str, Any]]]] = {}
     for srow in shadow_rows:
-        bvn_clean = str(srow.get("bvn_no") or "").strip()
-        s_ts = pd.to_datetime(srow.get("create_time"))
-        if not bvn_clean or pd.isna(s_ts) or srow.get("tenant_id") is None:
+        raw_s_ts = pd.to_datetime(srow.get("create_time"))
+        if pd.isna(raw_s_ts) or srow.get("tenant_id") is None:
             continue
-        key = (int(srow["tenant_id"]), bvn_clean)
+        s_ts_aligned = raw_s_ts + tz_delta
+        tid_int = int(srow["tenant_id"])
         sid = int(srow["id"]) if srow.get("id") is not None else 0
-        shadow_buckets.setdefault(key, []).append((s_ts, sid, srow))
+
+        # 3.1 记录正整数 order_id 的最新影子打分（供提单审批卡优先 1:1 精确关联）
+        raw_oid = srow.get("order_id")
+        if raw_oid is not None:
+            try:
+                oid_int = int(raw_oid)
+            except (TypeError, ValueError):
+                oid_int = 0
+            if oid_int > 0:
+                okey = (tid_int, oid_int)
+                prev = shadow_by_order.get(okey)
+                if prev is None or (s_ts_aligned, sid) >= (prev[0], prev[1]):
+                    shadow_by_order[okey] = (s_ts_aligned, sid, srow)
+
+        # 3.2 记录非空 bvn_no 的对齐时间有序桶（供授信 A 卡及无 order_id 历史提单日志二分回退）
+        bvn_clean = str(srow.get("bvn_no") or "").strip()
+        if bvn_clean:
+            bkey = (tid_int, bvn_clean)
+            shadow_buckets.setdefault(bkey, []).append((s_ts_aligned, sid, srow))
 
     shadow_times_index: dict[tuple[int, str], list[pd.Timestamp]] = {}
     for key, bucket in shadow_buckets.items():
@@ -1158,19 +1244,50 @@ def fetch_shadow_vintage_bundle(
 
     joined_rows: list[dict[str, Any]] = []
     for orow in order_rows:
-        bvn_clean = str(orow.get("bvn_no") or "").strip()
         o_ts = pd.to_datetime(orow.get("order_create_time"))
-        if not bvn_clean or pd.isna(o_ts) or orow.get("tenant_id") is None:
+        if pd.isna(o_ts) or orow.get("tenant_id") is None:
             continue
-        key = (int(orow["tenant_id"]), bvn_clean)
-        bucket = shadow_buckets.get(key)
-        if not bucket:
-            continue
-        ts_list = shadow_times_index[key]
-        pos = bisect_right(ts_list, o_ts) - 1
-        if pos < 0:
-            continue
-        matched_shadow = bucket[pos][2]
+        tid_int = int(orow["tenant_id"])
+        matched_shadow: dict[str, Any] | None = None
+
+        # Step 4.1: 提单审批锚点优先按 (tenant_id, order_id) 精确命中
+        if is_order_approval and orow.get("order_id") is not None:
+            try:
+                order_id_int = int(orow["order_id"])
+            except (TypeError, ValueError):
+                order_id_int = 0
+            if order_id_int > 0:
+                hit = shadow_by_order.get((tid_int, order_id_int))
+                if hit is not None:
+                    matched_shadow = hit[2]
+
+        # Step 4.2: 无 order_id 命中时回退 (tenant_id, bvn_no) 时区对齐二分匹配
+        if matched_shadow is None:
+            bvn_clean = str(orow.get("bvn_no") or "").strip()
+            if not bvn_clean:
+                continue
+            key = (tid_int, bvn_clean)
+            bucket = shadow_buckets.get(key)
+            if not bucket:
+                continue
+            ts_list = shadow_times_index[key]
+            if is_order_approval:
+                mr_ts = pd.to_datetime(orow.get("machine_review_time"))
+                upper_ts = (
+                    max(o_ts, mr_ts) + timedelta(seconds=order_tol_sec)
+                    if pd.notna(mr_ts)
+                    else o_ts + timedelta(seconds=order_null_mr_tol_sec)
+                )
+                lower_ts = o_ts - timedelta(seconds=order_tol_sec)
+                pos = bisect_right(ts_list, upper_ts) - 1
+                if pos < 0 or ts_list[pos] < lower_ts:
+                    continue
+            else:
+                pos = bisect_right(ts_list, o_ts) - 1
+                if pos < 0:
+                    continue
+            matched_shadow = bucket[pos][2]
+
         joined_rows.append(
             {
                 "order_id": orow.get("order_id"),

@@ -212,6 +212,8 @@ monitor:
   credit_result_table: rcp_product_credit
   order_table: order_apply
   attribution_table: user_install_attribution
+  # 生产库 uganda_db 默认时区 Africa/Kampala（UTC+3），rcp_risk_score_shadow_log.create_time 较 NG 业务时间（Africa/Lagos，UTC+1）快 2h，显式对齐 -2h
+  shadow_log_tz_offset_hours: -2
   default_challenger_version: ng_a_credit_track_a_v1
   # Shadow 线上切换起点，避免窗口滚动时混入发版前主路流量造成覆盖率假报警
   shadow_launch_time:

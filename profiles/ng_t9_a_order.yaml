@@ -218,9 +218,17 @@ monitor:
   # 首贷首次提单 A 卡明确仅覆盖 order_apply.is_usernew = 1 且 order_apply.is_first = 1（隔离 is_first=0 历史拒后重申单）
   order_is_usernew: 1
   order_is_first: 1
+  # 与 scorecard-ng SHADOW_DISPATCH_REGISTRY 对齐：首贷首次提单 A 卡显式排除 EXTENSION 展期子单
+  exclude_loan_types: [EXTENSION]
   # 首贷提单 A 卡为 16 维多域特征且无现役主模型，禁用仅适用于 10 维授信 A 卡的逐行 CRC 抽样重放
   online_primary_model: none
   enable_ng_crc_replay: false
+  # 生产库 uganda_db 默认时区 Africa/Kampala（UTC+3），rcp_risk_score_shadow_log.create_time 较 NG 业务时间（UTC+1）快 2h，显式对齐 -2h
+  shadow_log_tz_offset_hours: -2
+  # 提单审批锚点打分发生在机审节点 order_apply.machine_review_time，历史无 order_id 回退匹配容差 600s
+  order_approval_after_tolerance_sec: 600
+  rollout_env_prefix: NG_T9_A_ORDER
+  rollout_salt: ng_t9_a_order_salt_2026
   # 离线发版默认挑战者版本升级为 ng_t9_a_order_v1.1.0
   # 已知业务变更：租户 9 已彻底关闭 OPay 渠道，woe_cat_apply_bank_name（order_apply.bank_name）线上局部高漂移属已知渠道切换（TRAFFIC_MIX_SHIFT），非 ETL 故障
   default_challenger_version: ng_t9_a_order_v1.1.0

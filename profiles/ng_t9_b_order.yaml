@@ -204,6 +204,14 @@ monitor:
   primary_score_table: rcp_risk_score
   credit_result_table: rcp_product_credit
   order_table: order_apply
+  online_primary_model: none
+  enable_ng_crc_replay: false
+  # 生产库 uganda_db 默认时区 Africa/Kampala（UTC+3），rcp_risk_score_shadow_log.create_time 较 NG 业务时间（UTC+1）快 2h，显式对齐 -2h
+  shadow_log_tz_offset_hours: -2
+  # 提单审批锚点打分发生在机审节点 order_apply.machine_review_time，历史无 order_id 回退匹配容差 600s
+  order_approval_after_tolerance_sec: 600
+  rollout_env_prefix: NG_T9_B_ORDER
+  rollout_salt: ng_t9_b_order_salt_2026
   default_challenger_version: ng_t9_b_order_v1.0.0
   daily_thresholds:
     min_shadow_coverage_green: 0.98
