@@ -203,11 +203,22 @@ stop_conditions:
   max_candidates_per_round: 3
 
 monitor:
+  monitor_tenant_ids: [9]
+  online_primary_model: none
+  entity_key: order_id
   shadow_log_table: rcp_risk_score_shadow_log
   primary_score_table: rcp_risk_score
   credit_result_table: rcp_product_credit
   order_table: order_apply
   shadow_is_new_values: [1, 2]
+  order_is_usernew: [1, 2]
+  # 与 scorecard-ng SHADOW_DISPATCH_REGISTRY 对齐：贷后 S1 C 卡显式排除 EXTENSION 展期子单
+  exclude_loan_types: [EXTENSION]
+  enable_ng_crc_replay: false
+  rollout_env_prefix: NG_T9_C_COLLECT
+  rollout_salt: ng_t9_c_collect_salt_2026
+  # 剔除 DDL 上线前无 order_id 的降级试跑批次（首个带 order_id 的原生时间为 2026-12-16 10:15:42）
+  shadow_launch_time: "2026-12-16 10:15:00"
   # 已知业务变更：租户 9 已彻底关闭 OPay 渠道，关注 woe_cat_bank_name（order_apply.bank_name）已知渠道结构漂移（TRAFFIC_MIX_SHIFT），勿误判为 ETL 故障
   default_challenger_version: ng_t9_c_collect_v1.0.0
   daily_thresholds:

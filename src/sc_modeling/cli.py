@@ -237,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     p_mv.add_argument("--env", choices=["test", "prod"], required=True)
     p_mv.add_argument("--since", default=None)
     p_mv.add_argument("--until", default=None)
-    p_mv.add_argument("--horizons", default="1,7,15")
+    p_mv.add_argument("--horizons", default=None)
     p_mv.add_argument("--baseline-path", default=None)
     p_mv.add_argument("--run-id", default=None)
 
@@ -730,7 +730,12 @@ def _dispatch_command(args: argparse.Namespace, profile: CardProfile) -> tuple[i
 
     if args.command == "monitor-vintage":
         b_path = Path(args.baseline_path).resolve() if args.baseline_path else None
-        horizons = [int(x) for x in _parse_csv_arg(args.horizons)] or [1, 7, 15]
+        # 未显式传 --horizons 时优先读取 Profile monitor.vintage_thresholds.horizons（C 卡为 [3, 7, 14]），兜底 [1, 7, 15]
+        if args.horizons:
+            horizons = [int(x) for x in _parse_csv_arg(args.horizons)]
+        else:
+            cfg_horizons = (profile.monitor_config.get("vintage_thresholds") or {}).get("horizons")
+            horizons = [int(x) for x in cfg_horizons] if isinstance(cfg_horizons, (list, tuple)) and cfg_horizons else [1, 7, 15]
         res = run_vintage_monitor(
             profile=profile,
             version=args.version,

@@ -256,6 +256,8 @@ monitor:
   entity_key: user_id
   shadow_is_new_values: [0, 2]
   order_is_usernew: 2
+  # 与 scorecard-ng SHADOW_DISPATCH_REGISTRY 对齐：复贷提单准入 B 卡显式排除 EXTENSION 展期子单
+  exclude_loan_types: [EXTENSION]
   rollout_env_prefix: UG_B_ORDER
   rollout_salt: ug_b_order_salt_2026
   default_challenger_version: ug_t89_90_91_b_order_v1.0.0

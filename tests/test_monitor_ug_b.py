@@ -168,6 +168,33 @@ def test_fetch_ug_daily_and_vintage_sql_isolation() -> None:
     assert "oa.tenant_id IN (" in v_sql
     assert v_params["order_is_usernew"] == 2
     assert [v_params[f"tid_{i}"] for i in range(4)] == [85, 89, 90, 91]
+    # ug_b_adjust 未声明 exclude_loan_types，不应追加 loan_type 排除条件
+    assert "loan_type" not in v_sql
+
+
+def test_ug_b_order_vintage_excludes_extension_loan_type() -> None:
+    """验证 ug_b_order Vintage 查询显式排除 EXTENSION 展期子单且保持 user_id 路径与零 BVN 泄漏。"""
+    profile = load_profile("ug_b_order")
+    vintage_cur = _RecordingCursor()
+    fetch_shadow_vintage_bundle(
+        profile=profile,
+        version="ug_t89_90_91_b_order_v1.0.0",
+        env="prod",
+        since="2026-12-12 00:00:00",
+        conn=_RecordingConn(vintage_cur),
+    )
+    assert len(vintage_cur.queries) == 1
+    v_sql, v_params = vintage_cur.queries[0]
+    assert "oa.bvn_no" not in v_sql
+    assert "s2.bvn_no" not in v_sql
+    assert "s2.user_id = oa.user_id" in v_sql
+    assert "s2.order_id = oa.id" in v_sql
+    assert "oa.machine_review_time" in v_sql
+    assert v_params["shadow_tz_shift_sec"] == 0
+    assert v_params["order_is_usernew"] == 2
+    assert [v_params[f"tid_{i}"] for i in range(4)] == [85, 89, 90, 91]
+    assert "COALESCE(UPPER(oa.loan_type), 'NORMAL') NOT IN (%(excl_lt_0)s)" in v_sql
+    assert v_params["excl_lt_0"] == "EXTENSION"
 
 
 def test_ug_daily_coverage_by_tenant_user_id() -> None:

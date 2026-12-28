@@ -286,6 +286,8 @@ monitor:
   entity_key: user_id
   shadow_is_new_values: [1]
   order_is_usernew: 1
+  # 与 scorecard-ng SHADOW_DISPATCH_REGISTRY 对齐：首贷提单审批 A 卡显式排除 EXTENSION 展期子单
+  exclude_loan_types: [EXTENSION]
   enable_ng_crc_replay: false
   rollout_env_prefix: UG_T89_90_91_A_ORDER
   rollout_salt: ug_a_order_salt_2026

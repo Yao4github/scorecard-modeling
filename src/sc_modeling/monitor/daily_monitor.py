@@ -82,9 +82,13 @@ def _norm_id_str(val: Any) -> str:
 
 
 def _extract_entity_keys(df: pd.DataFrame, entity_key: str) -> set[str]:
-    """按 `entity_key`（`user_id` 复合 `(tenant_id, user_id)` 或 `bvn_no`）提取去重实体集合。"""
+    """按 `entity_key`（`order_id`、`user_id` 复合 `(tenant_id, user_id)` 或 `bvn_no`）提取去重实体集合。"""
     if df.empty:
         return set()
+    if entity_key == "order_id":
+        if "order_id" not in df.columns:
+            return set()
+        return {k for v in df["order_id"].tolist() if (k := _norm_id_str(v))}
     if entity_key == "user_id":
         if "user_id" not in df.columns:
             return set()
@@ -154,10 +158,12 @@ def evaluate_daily_monitor_frames(
     ).strip()
     has_primary_model = bool(champion_version and champion_version.lower() != "none")
 
-    # Step 1: 计算 Shadow 写入覆盖率（按 entity_key 去重：NG A 卡用 bvn_no，UG/B 卡用 tenant_id:user_id）
+    # Step 1: 计算 Shadow 写入覆盖率（按 entity_key 去重：C 卡用 order_id，UG/B 卡用 tenant_id:user_id，NG A 卡用 bvn_no）
     explicit_entity_key = mon_cfg.get("entity_key")
-    if explicit_entity_key in ("user_id", "bvn_no"):
+    if explicit_entity_key in ("order_id", "user_id", "bvn_no"):
         entity_key = str(explicit_entity_key)
+    elif str(profile.anchor_type).strip().lower() == "post_loan_collect":
+        entity_key = "order_id"
     elif profile.country.upper() == "UG" or int(profile.is_new) in (0, 2):
         entity_key = "user_id"
     else:
@@ -513,9 +519,9 @@ def evaluate_daily_monitor_frames(
         report["report_path"] = str(report_path)
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        # 落盘脱敏后的快照样本（严禁保留明文 bvn_no）供后续 monitor-diagnose 使用
+        # 落盘脱敏后的快照样本（严禁保留明文 bvn_no 与 nin）供后续 monitor-diagnose 使用
         if not shadow_df.empty:
-            snap_cols = [c for c in shadow_df.columns if c != "bvn_no"]
+            snap_cols = [c for c in shadow_df.columns if c not in ("bvn_no", "nin")]
             snap = shadow_df[snap_cols].copy()
             if "bvn_no" in shadow_df.columns:
                 snap["bvn_masked"] = shadow_df["bvn_no"].map(mask_bvn)
