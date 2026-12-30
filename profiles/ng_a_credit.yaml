@@ -57,6 +57,7 @@ allowed_tables:
   - rcp_crc_risk_control_features
   - rcp_crc_report
   - rcp_crc_inquiry_history_details
+  - rcp_crc_credit_facility_history24
   - rcp_fcr_credit_report
   - rcp_fcr_credit_account_summary
   - rcp_fcr_guarantor_count
@@ -105,6 +106,7 @@ pit_rules:
     - rcp_crc_risk_control_features
     - rcp_crc_report
     - rcp_crc_inquiry_history_details
+    - rcp_crc_credit_facility_history24
     - device_risk_record
     - device_risk_detail
     - device_app_feature
@@ -159,6 +161,12 @@ domains:
     join_key: order_id
     granularity: one_to_many
     description: "CRC inquiry history details via idx_report_id (replaces cliffed wide query cols)"
+  crc_cf24:
+    sql_path: data/pit_sql/ng_a_v2/domain_crc_cf24.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "CRC 24m credit facility details via idx_report_id (recent 90d overdue distinct institutions)"
   attribution:
     sql_path: data/pit_sql/ng_a_v2/domain_attribution.sql
     tier: Tier-1
@@ -245,6 +253,7 @@ monitor:
   # Shadow 线上切换起点，避免窗口滚动时混入发版前主路流量造成覆盖率假报警
   shadow_launch_time:
     ng_a_credit_track_a_v1: "2026-12-11 00:00:00"
+    ng_t9_a_credit_v2.1.0: "2026-12-30 00:00:00"
   daily_thresholds:
     min_shadow_coverage_green: 0.98
     min_shadow_coverage_yellow: 0.95

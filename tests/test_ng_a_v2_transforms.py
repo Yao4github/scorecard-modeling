@@ -99,12 +99,12 @@ def test_inquiry_missing_as_nan_and_device_graph_pit(tmp_path: Path) -> None:
     assert np.allclose(feat_df["nd_sd_gb"].tolist(), [64.0, 128.0, 256.0])
 
 
-def test_ng_a_v2_12_features_online_sql_contract() -> None:
-    """验证 NG A 卡 V2 12 特征纯评分卡精确映射 4 个 Tier-A 索引域，排除冗余/无索引/禁用表。"""
+def test_ng_a_v2_13_features_online_sql_contract() -> None:
+    """验证 NG A 卡 V2.1 13 特征纯评分卡精确映射 5 个 Tier-A 索引域，排除冗余/禁用表。"""
     from sc_modeling.config import load_profile
     from sc_modeling.release.bundle_exporter import build_online_sql_contract
 
-    v2_12_features = [
+    v2_13_features = [
         "feat_performing_to_facilities_ratio",
         "feat_closed_to_total_ratio",
         "crc_micro_to_total_acct_ratio",
@@ -117,21 +117,21 @@ def test_ng_a_v2_12_features_online_sql_contract() -> None:
         "cd_hist_loan_cnt",
         "gender",
         "nd_is_wifi_or_unknown",
+        "cf24_rep90d_ovd_inst_cnt",
     ]
-    contract = build_online_sql_contract(load_profile("ng_a_credit"), v2_12_features)
+    contract = build_online_sql_contract(load_profile("ng_a_credit"), v2_13_features)
     assert contract["needs_mono_snapshot_ddl"] is False
     assert contract["tier_b_preaggregated_snapshot"] == []
 
-    # Step 1: 精确校验命中的 4 个 Tier-A 域
+    # Step 1: 精确校验命中的 5 个 Tier-A 域（含新索引 crc_cf24）
     active_domains = {entry["domain"] for entry in contract["tier_a_point_lookup"]}
-    assert active_domains == {"crc", "crc_inq", "netease_device", "co_debt"}
+    assert active_domains == {"crc", "crc_inq", "crc_cf24", "netease_device", "co_debt"}
 
-    # Step 2: 校验表集合排除无索引/已剪枝/跨国禁用表，且 netease_device 含 network_type
+    # Step 2: 校验表集合排除已剪枝/断崖/跨国禁用表，且 netease_device 含 network_type
     all_tables = {t for entry in contract["tier_a_point_lookup"] for t in entry["tables"]}
     for excluded_tbl in (
         "user_app_instance_id_update_log",
         "device_risk_record",
-        "rcp_crc_credit_facility_history24",
         "user_mono_account",
     ):
         assert excluded_tbl not in all_tables
@@ -139,6 +139,50 @@ def test_ng_a_v2_12_features_online_sql_contract() -> None:
     nd_entry = next(e for e in contract["tier_a_point_lookup"] if e["domain"] == "netease_device")
     assert "netease_device_risk_check_result.network_type" in nd_entry["canonical_columns"]
     assert "nd.network_type" in nd_entry["online_sql"]
+
+
+def test_cf24_rep90d_ovd_inst_cnt_boundaries(tmp_path: Path) -> None:
+    """验证 `cf24_rep90d_ovd_inst_cnt` 的 90 天窗口、未来日期过滤、机构去重及无报告置 NaN。"""
+    spine = pd.DataFrame(
+        {
+            "order_id": [1, 2, 3],
+            "user_id": [301, 302, 303],
+            "bvn_number": ["C1", "C2", "C3"],
+            "oa_create_time": pd.to_datetime(["2026-11-01 10:00:00"] * 3),
+            "anchor_time": pd.to_datetime(["2026-11-01 09:50:00"] * 3),
+            "due_date": pd.to_datetime(["2026-11-15"] * 3),
+            "label_bad": [1, 0, 0],
+        }
+    )
+    spine.to_parquet(tmp_path / "spine.parquet", index=False)
+
+    # 订单 1/2 有有效 CRC 报告，订单 3 无报告 -> NaN
+    crc = pd.DataFrame({"order_id": [1, 2], "crc_report_id": [1001, 1002]})
+    crc.to_parquet(tmp_path / "domain_crc.parquet", index=False)
+
+    cf24 = pd.DataFrame(
+        {
+            "order_id": [1, 1, 1, 1, 1, 2],
+            "crc_report_create_time": pd.to_datetime(["2026-11-01 09:55:00"] * 6),
+            "date_reported": [
+                "2026-10-15",  # 17天前，BankA 在逾 -> 计入
+                "2026-10-01",  # 31天前，BankA 重复在逾 -> 去重
+                "2026-08-03",  # 恰好90天前，BankB dpd>0 -> 计入
+                "2026-08-02",  # 91天前，超窗 -> 排除
+                "2026-11-02",  # 未来日期 -> 排除
+                "2026-10-20",  # 订单 2 有近期上报但无逾期 -> 0.0
+            ],
+            "amount_overdue_cal": ["5,000", "2,000", "0", "9,999", "9,999", "0"],
+            "num_of_days_in_arrears_cal": ["0", "10", "30", "60", "15", "0"],
+            "institution_name": ["BankA", "banka ", "BankB", "BankC", "BankD", "BankE"],
+        }
+    )
+    cf24.to_parquet(tmp_path / "domain_crc_cf24.parquet", index=False)
+
+    feat_df, _, _ = build_ng_a_v2_feature_frame(tmp_path)
+    assert feat_df.loc[0, "cf24_rep90d_ovd_inst_cnt"] == 2.0
+    assert feat_df.loc[1, "cf24_rep90d_ovd_inst_cnt"] == 0.0
+    assert np.isnan(feat_df.loc[2, "cf24_rep90d_ovd_inst_cnt"])
 
 
 def test_gender_blank_fallback_and_stateless_network_type(tmp_path: Path) -> None:

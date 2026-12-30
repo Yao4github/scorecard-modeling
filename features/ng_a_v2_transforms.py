@@ -66,6 +66,8 @@ FEATURE_CN_NAMES: dict[str, str] = {
     "crc_inq_1m_to_3m_ratio": "CRC近1月查询占近3月比",
     "crc_inq_3m_to_6m_ratio": "CRC近3月查询占近6月比",
     "crc_inq_distinct_inst_type_cnt": "CRC查询机构类型数",
+    # 2b. CRC 授信账户明细增量特征（依赖新索引 idx_report_id，剥离陈年坏账）
+    "cf24_rep90d_ovd_inst_cnt": "CRC近90天上报在逾机构数",
     # 3. 安装归因与漏斗时间
     "attr_has_record": "是否有安装归因记录",
     "attr_log_install_to_credit_sec": "安装到授信秒数(log1p)",
@@ -173,6 +175,20 @@ def _safe_log1p_nonneg(arr: pd.Series | np.ndarray) -> np.ndarray:
     return out
 
 
+def _parse_money_safe(val: Any) -> float:
+    """稳健清洗含千分位与空白的 CRC 金额或天数文本字段，空值/非法值返回 `0.0`。"""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return 0.0
+    s = str(val).replace(",", "").strip()
+    if not s or s.lower() in ("none", "null", "nan", "-"):
+        return 0.0
+    try:
+        v = float(s)
+        return v if np.isfinite(v) else 0.0
+    except ValueError:
+        return 0.0
+
+
 def _safe_div(num: pd.Series | np.ndarray, den: pd.Series | np.ndarray) -> np.ndarray:
     """安全除法：分母非正或含非有限值时返回 `NaN`。"""
     n = np.asarray(num, dtype=np.float64)
@@ -217,7 +233,7 @@ def _parse_sd_gb(val: Any) -> float:
 
 def _parse_flex_date_safe(val: Any) -> date | None:
     """兼容解析 `14-Dec-2026`、`YYYY-MM-DD`、`DD/MM/YYYY` 等多格式征信日期。"""
-    if val is None or (isinstance(val, float) and np.isnan(val)):
+    if val is None or pd.isna(val):
         return None
     if isinstance(val, datetime):
         return val.date()
@@ -226,6 +242,12 @@ def _parse_flex_date_safe(val: Any) -> date | None:
     s = str(val).strip()
     if not s or s.lower() in ("none", "null", "nan", "0000-00-00"):
         return None
+    # 快速通道：ISO 日期（如 2026-11-30T09:21:57+01:00）直接截取前 10 位
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        try:
+            return datetime.strptime(s[:10], "%Y-%m-%d").date()
+        except ValueError:
+            pass
     for fmt in (
         "%d-%b-%Y",
         "%d-%B-%Y",
@@ -451,6 +473,40 @@ def build_ng_a_v2_feature_frame(
     out_num["crc_inq_1m_to_3m_ratio"] = _safe_div(inq_1m, inq_3m)
     out_num["crc_inq_3m_to_6m_ratio"] = _safe_div(inq_3m, inq_6m)
     out_num["crc_inq_distinct_inst_type_cnt"] = inq_inst_cnt
+
+    # Step 3b: 域 2b — CRC 24 个月授信账户明细（近 90 天内上报且当前在逾的去重外部机构数）
+    cf24_raw = _read_parquet_or_empty(ds_dir / "domain_crc_cf24.parquet")
+    cf24_ovd_inst_cnt = np.full(n_rows, np.nan, dtype=np.float64)
+    if not cf24_raw.empty and "order_id" in cf24_raw.columns:
+        cf24_map: dict[int, float] = {}
+        for oid_val, grp in cf24_raw.groupby("order_id", sort=False):
+            ref_d = (
+                _parse_flex_date_safe(grp["crc_report_create_time"].dropna().iloc[0])
+                if "crc_report_create_time" in grp.columns and grp["crc_report_create_time"].notna().any()
+                else None
+            )
+            if ref_d is None:
+                continue
+            ovd_insts: set[str] = set()
+            for r in grp.itertuples(index=False):
+                rep_d = _parse_flex_date_safe(getattr(r, "date_reported", None))
+                if rep_d is None or rep_d > ref_d or (ref_d - rep_d).days > 90:
+                    continue
+                ovd_amt = _parse_money_safe(getattr(r, "amount_overdue_cal", None))
+                dpd_val = _parse_money_safe(getattr(r, "num_of_days_in_arrears_cal", None))
+                if ovd_amt > 0.0 or dpd_val > 0.0:
+                    inst = str(getattr(r, "institution_name", "") or "").strip().upper()
+                    if inst and inst not in ("NONE", "NULL", "NAN"):
+                        ovd_insts.add(inst)
+            cf24_map[int(oid_val)] = float(len(ovd_insts))
+        # 有有效 CRC 报告但明细无近期在逾命中填 0.0；无报告样本严格保持 NaN
+        has_rep_arr = out_num["crc_has_report"]
+        for i, oid_val in enumerate(oids.tolist()):
+            if int(oid_val) in cf24_map:
+                cf24_ovd_inst_cnt[i] = cf24_map[int(oid_val)]
+            elif has_rep_arr[i] == 1.0:
+                cf24_ovd_inst_cnt[i] = 0.0
+    out_num["cf24_rep90d_ovd_inst_cnt"] = cf24_ovd_inst_cnt
 
     # Step 4: 域 3 — 安装归因与漏斗时间
     attr_raw = _align_1to1(oids, _read_parquet_or_empty(ds_dir / "domain_attribution.parquet"))

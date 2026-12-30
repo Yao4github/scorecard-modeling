@@ -61,6 +61,34 @@ _DOMAIN_LINEAGE_MAP: dict[str, dict[str, Any]] = {
             "ON inq.report_id = rep.id AND inq.create_time < :anchor_time"
         ),
     },
+    # NG 征信 24 个月授信账户明细点查域：基于新追加 idx_report_id 索引剥离陈年坏账噪声
+    "crc_cf24": {
+        "tier": "tier_a_point_lookup",
+        "latency_budget_ms": 8,
+        "countries": {"NG"},
+        "tables": ["rcp_crc_report", "rcp_crc_credit_facility_history24"],
+        "canonical_columns": [
+            "rcp_crc_report.id",
+            "rcp_crc_report.bvn_number",
+            "rcp_crc_credit_facility_history24.report_id",
+            "rcp_crc_credit_facility_history24.date_reported",
+            "rcp_crc_credit_facility_history24.amount_overdue_cal",
+            "rcp_crc_credit_facility_history24.num_of_days_in_arrears_cal",
+            "rcp_crc_credit_facility_history24.institution_name",
+        ],
+        "online_sql": (
+            "SELECT rep.id AS report_id, cf.date_reported, cf.amount_overdue_cal, "
+            "cf.num_of_days_in_arrears_cal, cf.institution_name "
+            "FROM ("
+            "SELECT r.id FROM rcp_crc_report AS r "
+            "WHERE r.bvn_number = :bvn_number AND r.create_time < :anchor_time "
+            "ORDER BY r.create_time DESC, r.id DESC LIMIT 1"
+            ") AS rep "
+            "INNER JOIN rcp_crc_credit_facility_history24 AS cf "
+            "ON cf.report_id = rep.id AND cf.create_time < :anchor_time "
+            "AND (cf.del_flag IS NULL OR cf.del_flag IN ('0', ''))"
+        ),
+    },
     "attribution": {
         "tier": "tier_a_point_lookup",
         "latency_budget_ms": 5,
@@ -453,6 +481,9 @@ def _infer_feature_domain(
         elif profile.country == "NG" and feat.startswith("crc_inq_"):
             # NG 征信查询明细特征归口 crc_inq 域（走 idx_report_id 点查）
             inferred[feat] = "crc_inq"
+        elif profile.country == "NG" and feat.startswith("cf24_"):
+            # NG 征信 24 个月授信明细增量特征归口 crc_cf24 域（走 idx_report_id 点查）
+            inferred[feat] = "crc_cf24"
         elif profile.country == "NG":
             inferred[feat] = "crc"
         else:
