@@ -465,6 +465,28 @@ def release_multidomain_on_locked_oot(
                 "swap_out_bad_rate": round(float(y_oot[swap_out].mean()), 4) if swap_out.any() else None,
             }
             champ_status = "compared"
+    elif uses_loop_transforms and profile.champion_meta_path.exists():
+        # 声明式特征配方（如 ng_t9_a_credit_v2）若在 modeling_table 中已落盘现役冠军全部基线列，
+        # 则直接同源计算 Locked OOT 冠军指标与 Top-30% Swap-Set，并断言至少 1 列非全空以防静默输出常数分。
+        champ_meta = json.loads(profile.champion_meta_path.read_text(encoding="utf-8"))
+        champ_feats = list(champ_meta.get("features", []))
+        if champ_feats and all(f in oot_spine.columns for f in champ_feats):
+            non_empty_cnt = int(oot_spine[champ_feats].notna().any(axis=0).sum())
+            if non_empty_cnt > 0:
+                p_champ_oot = score_champion_model(oot_spine[champ_feats], profile)
+                champ_metrics = compute_metrics(y_oot, p_champ_oot)
+                ks_lift = round(oot_metrics_cand["ks"] - champ_metrics["ks"], 5)
+                thr_c = float(np.quantile(p_champ_oot, 0.70))
+                thr_n = float(np.quantile(p_oot, 0.70))
+                swap_in = (~(p_oot >= thr_n)) & (p_champ_oot >= thr_c)
+                swap_out = (p_oot >= thr_n) & (~(p_champ_oot >= thr_c))
+                swap_set = {
+                    "swap_in_count": int(swap_in.sum()),
+                    "swap_in_bad_rate": round(float(y_oot[swap_in].mean()), 4) if swap_in.any() else None,
+                    "swap_out_count": int(swap_out.sum()),
+                    "swap_out_bad_rate": round(float(y_oot[swap_out].mean()), 4) if swap_out.any() else None,
+                }
+                champ_status = "compared"
     elif champ_scores_path.exists() and "order_id" in oot_spine.columns:
         champ_df = pd.read_parquet(champ_scores_path)
         oot_c = oot_spine[["order_id"]].merge(champ_df, on="order_id", how="left")

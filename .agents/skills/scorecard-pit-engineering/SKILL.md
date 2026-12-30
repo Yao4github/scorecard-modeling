@@ -104,3 +104,14 @@ description: >-
   2. 新表字段映射：`locality` 取 `NULLIF(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.result.locality'))), ''), 'null')`，`admin_area` 取 `$.result.adminArea`，`country_name` 取 `$.result.countryName`，`gps_provider_type` 取 `$.provider`，`mock_location_flag` 综合 `device_risk_record.is_mock_settings_on = 1` 与 `LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.isMock')), '')) = 'true'`，`h3_index` / `parent_h3_index` / `gps_accuracy_meters` / `grid_distance_meters` 直取标量列；
   3. **严禁在 SQL 字符串字面量中出现 `'ORDER_SUCCESS'`**（防止触发 Gate 1 `FORBIDDEN_DEVICE_RISK_STEP`），统一依赖严格 PIT 时间截断（`device_risk_record.create_time < / <= anchor_time` 且在 30/90 天窗口内）隔离授信/提单后记录；
   4. **双仓同源门禁**：`scorecard-ng` 线上 ETL（`ng_t9_fraud_pre_v1.0.0` 及预防性兼容 UG 3 处定位查询）必须同步改造为 `device_risk_record` + `user_location_record` 双源合并，避免 Train-Serve Skew。
+
+---
+
+## 11. 多源字段空串阻断 `.fillna()` 回退与无状态类别值整/浮双形态兼容红线
+
+- **缺陷机制**：
+  1. **空字符串 `""` 阻断 Pandas `.fillna()` 回退**：`rcp_crc_report.gender` 与 `rcp_crc_risk_control_features.gender` 在生产库中存在空字符串 `""`（非 `NULL`），直接链式 `.fillna(user_info.gender)` 会被 `""` 拦住，下游 `build_baseline_20_features` 将其编码为 `0.0`；在 `gender [mono=-1]` 下，`0.0` 会被误判为最高风险分；
+  2. **无状态类别字符串整/浮双形态不一致**：Pandas 浮点列序列化产生的 `"3.0"` 与线上整数/字符串 `"3"` 经 `_clean_cat` 归一化后形态不同，白名单若仅写 `("3.0", "4.0")` 会静默漏匹配 `"3"` / `"4"`。
+- **唯一合规写法**：
+  1. 多源列按优先级回退合并前，统一先将空串、纯空白及 `"nan"`/`"NaN"`/`"None"`/`"none"`/`"null"` 转为 `np.nan`，再链式 `.fillna()`；并对残余 `gender == 0` 等异常占位显式置 `np.nan`（双端 ETL 同源对齐）；
+  2. 无状态数值编码类别的白名单集合必须同时兼容整数与 `.0` 浮点字符串形态（如 `("3", "3.0", "4", "4.0")`），并在单元测试中同时传入 `"3"` 与 `"4.0"` 验证。

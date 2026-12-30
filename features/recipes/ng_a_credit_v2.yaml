@@ -1,0 +1,115 @@
+# ==============================================================================
+# NG 租户 9（E4moni）首贷授信 A 卡 V2（ng_t9_a_credit_v2.0.0）正式多域特征配方
+# ------------------------------------------------------------------------------
+# 设计依据与 Dev-Only 消融结论（严格零 Locked OOT 访问）：
+# 1. 样本稳态起点锚定为 `2026-09-21`（排除 `order_apply.loan_type = 'EXTENSION'`），
+#    Dev `n=4,474` / Meta-Val `n=597` / Locked OOT `n=895`（总计 `n=5,966`，主标签 FPD7）；
+# 2. 彻底剔除：
+#    - 无 `report_id` 索引的 `rcp_crc_credit_facility_history24`；
+#    - 11 月断崖至 72% 且 `half_split_psi=0.5279` 的宽表旧查询列（改用 `rcp_crc_inquiry_history_details`）；
+#    - Dev 3 折全 < 0.50 过拟合/高基数类别 `cat_nd_phone_brand`、`cat_loc_admin_area` 与不稳定 `cat_gad_source`；
+#    - 跨折 OOF WoE 存在辛普森悖论倒挂的 `woe_cat_nd_network_type`（改用无状态二元数值 `nd_is_wifi_or_unknown`）；
+#    - 早晚方向不稳定或共线冗余列（入选数值特征间最大相关度 < 0.80，全 12 维零符号反转、零高 PSI）；
+# 3. 配方消融对比 + Critic 剪枝/修复（仅 Dev CV & Meta-Val，Champion `a_ng_modelv2` CV KS=0.06459 / MV KS=0.06760）：
+#    - R1 剪枝版（11 数值 + 1 WoE = 12）：Visual Critic 发现 `woe_cat_nd_network_type` 因跨折 OOF WoE
+#      时间混杂出现 +9.0pp U 型倒挂（2026-10 主类别 4.0 被压入最低 WoE 箱），被 REJECT；
+#    - F1（11 纯数值，直接移除网络类型，`lgbm_depth2`）：CV KS=0.11643 / AUC=0.55783，
+#      MV KS=0.13758 / AUC=0.56717，OOF Decile Spearman=0.6606，composite=0.53016；
+#    - F2（胜出终版，12 纯数值，无状态 `nd_is_wifi_or_unknown` 零 WoE 字典，`lgbm_depth3`）：
+#      CV KS=0.11387 / AUC=0.56204，MV KS=0.15573 / AUC=0.58291 / Brier=0.24106 (优胜 naive 0.24393)，
+#      OOF Decile Spearman=0.9394，OOF-MV Score PSI=0.0890，MV Top5/10 Lift=1.263x / 1.263x，composite=0.54101；
+#      同步修复 `gender` 空串阻断 `user_info.gender` 兜底及残余 0 置 NaN（Dev+MV 异常 0 值 5 -> 0）；
+#    - R2（剔除 gender，11+1，`lgbm_depth2`）：CV KS=0.09501 / MV KS=0.11515（显著退化）；
+#    - R3（扩展版，19+1，`lgbm_depth3`）：MV Top5 Lift 跌至 1.027x（尾端失效且线上改造面更大）。
+# ==============================================================================
+
+recipe_id: ng_a_credit_v2
+country: NG
+tenant_id: 9
+anchor_type: credit_granting
+description: >-
+  Nigeria Tenant 9 (E4moni) First-Loan Credit-Granting A-Card V2 (Route A Multidomain,
+  >=2026-09-21, FPD7 primary, 12 pure de-collinear low-PSI numeric features, zero WoE dict;
+  zero unindexed cf24 scan, zero wide-table inquiry cliff, zero app-instance update log lookup).
+
+numeric_features:
+  # --- CRC 履约 / 结清 / 机构结构 / 使用率 / 规模（全稳态低 PSI） ---
+  - name: feat_performing_to_facilities_ratio
+    cn_name: 正常履约授信比率
+    lineage: rcp_crc_risk_control_features.performing_facilities, rcp_crc_risk_control_features.facilities
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: feat_closed_to_total_ratio
+    cn_name: 结清账户比率
+    lineage: rcp_crc_risk_control_features.total_closed_accounts, rcp_crc_risk_control_features.facilities
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: crc_micro_to_total_acct_ratio
+    cn_name: CRC小贷账户占比
+    lineage: rcp_crc_risk_control_features.micro_accounts, rcp_crc_risk_control_features.facilities
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: crc_credit_usage_rate
+    cn_name: CRC征信额度使用率
+    lineage: rcp_crc_risk_control_features.credit_usage_rate
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: feat_arrears_days_spread
+    cn_name: 逾期天数离散度
+    lineage: rcp_crc_risk_control_features.max_of_days_in_arrears_cal, rcp_crc_risk_control_features.sum_of_days_in_arrears_cal
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: crc_single_institution_concentration
+    cn_name: 单一机构集中度
+    lineage: rcp_crc_risk_control_features.single_institution_concentration
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: crc_avg_current_balance
+    cn_name: CRC平均当前余额
+    lineage: rcp_crc_risk_control_features.avg_current_balance
+    risk_direction: '+'
+    monotone_constraint: 1
+  - name: crc_inq_cnt_1m
+    cn_name: CRC近1个月查询次数
+    lineage: rcp_crc_inquiry_history_details.inquiry_date
+    risk_direction: '-'
+    monotone_constraint: -1
+
+  # --- 多域增量（网易易盾设备 / 跨租户 BVN 共债） ---
+  - name: nd_log_up_hours
+    cn_name: 设备运行时长小时(log1p)
+    lineage: netease_device_risk_check_result.up_time
+    risk_direction: '-'
+    monotone_constraint: -1
+  - name: cd_hist_loan_cnt
+    cn_name: 跨租户历史放款笔数
+    lineage: order_apply.bvn_no, order_apply.loan_time, order_apply.create_time
+    risk_direction: '-'
+    monotone_constraint: -1
+
+  # --- 静态人口属性（Dev 早晚稳定且 R1 vs R2 消融证实显著增益；空串回退 user_info.gender，异常 0 置 NaN） ---
+  - name: gender
+    cn_name: 性别
+    lineage: user_info.gender, rcp_crc_risk_control_features.gender
+    risk_direction: '-'
+    monotone_constraint: -1
+
+  # --- 无状态设备网络类型风险（替代跨折 OOF WoE，3G/4G->0.0，WiFi/UNKNOWN/其他->1.0） ---
+  - name: nd_is_wifi_or_unknown
+    cn_name: 是否WiFi或未知网络(无状态)
+    lineage: netease_device_risk_check_result.network_type
+    risk_direction: '+'
+    monotone_constraint: 1
+
+woe_categorical_features: []
+
+excluded_tables_and_columns:
+  - woe_cat_nd_network_type (跨折 OOF WoE 因时间混杂引发 +9.0pp 辛普森悖论 U 型倒挂，改用无状态 nd_is_wifi_or_unknown)
+  - rcp_crc_credit_facility_history24.* (无 report_id 二级索引)
+  - rcp_crc_risk_control_features.total_inquiries / one_month_recent_inquiries / six_month_recent_inquiries / days_since_latest_inquiry (11 月覆盖断崖，PSI=0.5279)
+  - rcp_crc_inquiry_history_details.3m/6m/total (early_vs_recent_psi=0.55+)
+  - user_app_instance_id_update_log.* (dh_app_inst_7d_cnt TreeSHAP 贡献 0.0%，移除以消除线上额外查表)
+  - user_emergent_contact_info.* (授信前覆盖 0.0%~0.3%)
+  - device_risk_record.* (11 月迁移断崖，仅留待后续双源定位规则评估)
+  - cat_nd_phone_brand / cat_loc_admin_area / cat_gad_source (Dev 3 折 WoE 不稳定或过拟合)
+  - user_info.score / user_info.is_scored / user_extra.last_login_* / user_info.*_status (防泄漏)

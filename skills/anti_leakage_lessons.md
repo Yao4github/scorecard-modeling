@@ -160,3 +160,9 @@
   - UG 首贷主干 Spine 必须严格采用 `order_apply.is_usernew = 1`（禁用 `order_apply.is_first = 1`）；
   - UG `credit_granting` V1 严禁引用 `device_risk_record*`、`user_emergent_contact_info`、`user_wallet_account`、`user_wallet_acgetmsisdnkycinfo`；换机/重装必须以记录数 `>= 2` 判定；`hit_infos` 仅 `未插入SIM卡`/`开启VPN`/`改机工具`/`开发者模式` 实证呈正向风险，严禁凭经验盲拒；
   - 凡使用并发/分表脚本加速抽数，额外派生的全部列必须同步补全至 `data/pit_sql/<card>/*.sql` 并在单元测试中验证“原生 PIT SQL 字段结构 → `*_transforms.py` 输出”完全一致。
+
+## 20. 跨折 OOF WoE 辛普森悖论 U 型倒挂与无状态编码优先原则
+- **反模式表现**：`woe_cat_nd_network_type`（来源 `netease_device_risk_check_result.network_type`）单折 3 折 AUC 全部 `> 0.51`、早晚离散 `PSI = 0.001`，但在全量扩展窗口 OOF 拼接后，`03_bin_monotonicity.png` 出现 **`+9.0pp` U 型倒挂**（最低 WoE 箱 `[-0.24, -0.045]`，`n=981` 坏账率 `49.2%` vs 第 2 箱 `40.2%`）。拆解发现第 1 箱 `75%` 样本来自坏账率更高的 `2026-10`（主类别 `4.0` 在 Fold 1 拿到的 OOF WoE 略低于 `2026-11/12`），属跨折基准坏账率漂移引发的辛普森悖论，且诱使树模型在窄区间 `-0.045 ~ -0.032` 学入折间噪声。
+- **硬规矩**：
+  - 遇到 `woe_cat_*` 出现 U 型倒挂但单折指标稳定时，必须先在 Dev-Only 内按「月份 × 原始类别」拆解 OOF 分箱，区分真实跨月反转与跨折基准漂移假倒挂；
+  - 对基数小、物理语义清晰且早晚排序稳健的类别列（如 `netease_device_risk_check_result.network_type` 中 `3G/4G` 蜂窝 vs `WiFi/UNKNOWN`），优先用**无状态二元/数值特征**（如 `nd_is_wifi_or_unknown`）替代折内 WoE，从根源消除辛普森悖论与线上 WoE 字典维护成本。

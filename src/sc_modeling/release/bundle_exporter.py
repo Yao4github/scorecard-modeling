@@ -37,6 +37,30 @@ _DOMAIN_LINEAGE_MAP: dict[str, dict[str, Any]] = {
             "ORDER BY rcf.created_at DESC LIMIT 1"
         ),
     },
+    # NG 征信查询明细轻量索引点查域：替代 11 月存在覆盖断崖的宽表旧查询列，仅走 rcp_crc_inquiry_history_details.idx_report_id
+    "crc_inq": {
+        "tier": "tier_a_point_lookup",
+        "latency_budget_ms": 8,
+        "countries": {"NG"},
+        "tables": ["rcp_crc_report", "rcp_crc_inquiry_history_details"],
+        "canonical_columns": [
+            "rcp_crc_report.id",
+            "rcp_crc_report.bvn_number",
+            "rcp_crc_inquiry_history_details.report_id",
+            "rcp_crc_inquiry_history_details.inquiry_date",
+            "rcp_crc_inquiry_history_details.create_time",
+        ],
+        "online_sql": (
+            "SELECT rep.id AS report_id, inq.inquiry_date, inq.create_time "
+            "FROM ("
+            "SELECT r.id FROM rcp_crc_report AS r "
+            "WHERE r.bvn_number = :bvn_number AND r.create_time < :anchor_time "
+            "ORDER BY r.create_time DESC, r.id DESC LIMIT 1"
+            ") AS rep "
+            "INNER JOIN rcp_crc_inquiry_history_details AS inq "
+            "ON inq.report_id = rep.id AND inq.create_time < :anchor_time"
+        ),
+    },
     "attribution": {
         "tier": "tier_a_point_lookup",
         "latency_budget_ms": 5,
@@ -283,10 +307,11 @@ _DOMAIN_LINEAGE_MAP: dict[str, dict[str, Any]] = {
             "netease_device_risk_check_result.os_version",
             "netease_device_risk_check_result.up_time",
             "netease_device_risk_check_result.boot_count",
+            "netease_device_risk_check_result.network_type",
         ],
         "online_sql": (
             "SELECT nd.mem_total, nd.sd_total, nd.screen_bright, nd.screen_info, "
-            "nd.os_version, nd.up_time, nd.boot_count, nd.create_time "
+            "nd.os_version, nd.up_time, nd.boot_count, nd.network_type, nd.create_time "
             "FROM netease_device_risk_check_result AS nd "
             "WHERE nd.user_id = :user_id AND nd.create_time < :anchor_time "
             "ORDER BY nd.create_time DESC, nd.id DESC LIMIT 1"
@@ -416,6 +441,18 @@ def _infer_feature_domain(
             inferred[feat] = "device_history"
         elif feat.startswith(("attr_", "ug_attr_")):
             inferred[feat] = "attribution"
+        elif feat.startswith(("nd_", "woe_cat_nd_")):
+            # 网易易盾设备原生及折内 WoE 类别特征归口 netease_device 域
+            inferred[feat] = "netease_device"
+        elif feat.startswith("cd_"):
+            # 跨租户自然人共债特征归口 co_debt 域（随后按国家映射 co_debt_ng / co_debt_ug）
+            inferred[feat] = "co_debt"
+        elif feat.startswith("dh_"):
+            # 设备与实例变更历史特征归口 device_history 域
+            inferred[feat] = "device_history"
+        elif profile.country == "NG" and feat.startswith("crc_inq_"):
+            # NG 征信查询明细特征归口 crc_inq 域（走 idx_report_id 点查）
+            inferred[feat] = "crc_inq"
         elif profile.country == "NG":
             inferred[feat] = "crc"
         else:

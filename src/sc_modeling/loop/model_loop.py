@@ -305,6 +305,39 @@ def _load_loop_frame(
     if dataset_dir is not None:
         ds_dir = Path(dataset_dir).resolve()
         transforms_mod = str(profile.raw.get("candidate", {}).get("transforms_module", ""))
+        if "ng_a_v2_transforms" in transforms_mod or (
+            profile.card_id == "ng_a_credit" and (ds_dir / "domain_crc_inq.parquet").exists()
+        ):
+            # NG 租户 9 首贷授信 A 卡 V2 8 域加载分支：优先直读 modeling_table.parquet，缺失时由域表无状态重建
+            from features.ng_a_v2_transforms import (
+                FEATURE_CN_NAMES as NG_A_V2_CN_NAMES,
+                build_ng_a_v2_feature_frame,
+            )
+
+            cn_names.update(NG_A_V2_CN_NAMES)
+            mt_path = ds_dir / "modeling_table.parquet"
+            if mt_path.exists():
+                return pd.read_parquet(mt_path), cn_names
+
+            spine = pd.read_parquet(ds_dir / "spine.parquet")
+            spine["anchor_time"] = pd.to_datetime(spine["anchor_time"])
+            spine = spine.sort_values(["anchor_time", "order_id"], kind="mergesort")
+            if "bvn_number" in spine.columns:
+                spine = spine.drop_duplicates("bvn_number", keep="first")
+            spine = spine.reset_index(drop=True)
+
+            eval_path = ds_dir / "domain_eval_labels.parquet"
+            if eval_path.exists():
+                eval_df = pd.read_parquet(eval_path)
+                extra_cols = [c for c in ("fpd1", "fpd7", "fpd15", "fpd30") if c in eval_df.columns and c not in spine.columns]
+                if extra_cols:
+                    spine = spine.merge(eval_df[["order_id"] + extra_cols], on="order_id", how="left")
+
+            feat_df, _, _ = build_ng_a_v2_feature_frame(ds_dir, spine_override=spine)
+            dup_cols = [c for c in feat_df.columns if c in spine.columns]
+            combined = pd.concat([spine.reset_index(drop=True), feat_df.drop(columns=dup_cols).reset_index(drop=True)], axis=1)
+            return combined, cn_names
+
         if profile.card_id == "ng_pre_fraud" or "ng_pre_fraud_transforms" in transforms_mod:
             from features.ng_pre_fraud_transforms import (
                 FEATURE_CN_NAMES as PRE_FRAUD_CN_NAMES,

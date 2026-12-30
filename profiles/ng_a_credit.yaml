@@ -17,12 +17,12 @@ champion:
 
 candidate:
   target_polarity: bad_is_1
-  transforms_module: features/ng_a_transforms.py
+  transforms_module: features/ng_a_v2_transforms.py
   registry_path: features/feature_registry.json
-  recipe_path: features/recipes/ng_a_credit.yaml
-  pit_sql_path: data/pit_sql/ng_a/spine.sql
-  default_dataset_path: tmp/datasets/ng_a_credit_demo.parquet
-  default_multidomain_dir: tmp/datasets/ng_a_multidomain_demo
+  recipe_path: features/recipes/ng_a_credit_v2.yaml
+  pit_sql_path: data/pit_sql/ng_a_v2/spine.sql
+  default_dataset_path: tmp/datasets/prod/ng_a_credit_v2/modeling_table.parquet
+  default_multidomain_dir: tmp/datasets/prod/ng_a_credit_v2
   enriched_catalog_path: profiles/catalog_ng_a_enriched.json
 
 schema_contract:
@@ -53,8 +53,10 @@ allowed_tables:
   - user_bvn_bank_check
   - user_bvn_modify_info
   - user_emergent_contact_info
+  - rcp_product_credit
   - rcp_crc_risk_control_features
   - rcp_crc_report
+  - rcp_crc_inquiry_history_details
   - rcp_fcr_credit_report
   - rcp_fcr_credit_account_summary
   - rcp_fcr_guarantor_count
@@ -84,13 +86,25 @@ forbidden_feature_columns:
   - order_apply.extension_time
   - order_apply.reject_time
   - rcp_crc_risk_control_features.user_label
+  - rcp_crc_report.report_status
   - user_info.score
   - user_info.is_scored
+  - user_info.modify_count
+  - user_info.selfie_status
+  - user_info.pic_status
+  - user_info.nin_review_status
+  - user_info.work_review_status
+  - user_info.edu_review_status
+  - user_extra.last_login_device
+  - user_extra.last_login_device_token
+  - user_extra.last_login_wifi_address
+  - user_extra.last_login_ip
 
 pit_rules:
   detail_tables:
     - rcp_crc_risk_control_features
     - rcp_crc_report
+    - rcp_crc_inquiry_history_details
     - device_risk_record
     - device_risk_detail
     - device_app_feature
@@ -121,59 +135,66 @@ pit_rules:
 
 domains:
   spine:
-    sql_path: data/pit_sql/ng_a/spine.sql
+    sql_path: data/pit_sql/ng_a_v2/spine.sql
     tier: Tier-1
     join_key: order_id
     granularity: one_to_one
-    description: "NG first-loan mature sample spine"
-  attribution:
-    sql_path: data/pit_sql/ng_a/domain_attribution.sql
-    tier: Tier-2
+    description: "NG Tenant 9 first-loan mature FPD7 spine (>=2026-09-21, excludes EXTENSION)"
+  eval_labels:
+    sql_path: data/pit_sql/ng_a_v2/domain_eval_labels.sql
+    tier: Analysis-Only
     join_key: order_id
     granularity: one_to_one
-    description: "App install attribution & ad channel"
-  device:
-    sql_path: data/pit_sql/ng_a/domain_device.sql
-    tier: Tier-2
-    join_key: order_id
-    granularity: one_to_one
-    description: "Pre-order REGISTER/KYC device environment"
-  kyc_verify:
-    sql_path: data/pit_sql/ng_a/domain_kyc_verify.sql
-    tier: Tier-2
-    join_key: order_id
-    granularity: one_to_one
-    description: "KYC submission & BVN cross-verification"
+    allow_post_loan_attribution: true
+    description: "Evaluation-only FPD1/FPD7/FPD15/FPD30 & order metadata (NEVER enter features)"
   crc:
-    sql_path: data/pit_sql/ng_a/domain_crc.sql
+    sql_path: data/pit_sql/ng_a_v2/domain_crc.sql
     tier: Tier-1
     join_key: order_id
     granularity: one_to_one
-    description: "CRC credit bureau features"
-  fcr:
-    sql_path: data/pit_sql/ng_a/domain_fcr.sql
-    tier: Tier-2
-    join_key: order_id
-    granularity: one_to_one
-    description: "FirstCentral credit report features"
-  location:
-    sql_path: data/pit_sql/ng_a/domain_location.sql
-    tier: Tier-2
-    join_key: order_id
-    granularity: one_to_many
-    description: "Pre-order GPS & H3 history"
-  co_debt:
-    sql_path: data/pit_sql/ng_a/domain_co_debt.sql
+    description: "CRC credit bureau wide table & 1:1 report snapshot (<= oa.create_time)"
+  crc_inq:
+    sql_path: data/pit_sql/ng_a_v2/domain_crc_inq.sql
     tier: Tier-1
     join_key: order_id
     granularity: one_to_many
-    description: "Cross-tenant BVN co-debt history"
+    description: "CRC inquiry history details via idx_report_id (replaces cliffed wide query cols)"
+  attribution:
+    sql_path: data/pit_sql/ng_a_v2/domain_attribution.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "App install attribution & static registration attributes (< anchor_time)"
+  kyc_verify:
+    sql_path: data/pit_sql/ng_a_v2/domain_kyc_verify.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Static KYC & BVN radar/modify cross-verification (< anchor_time)"
+  netease_device:
+    sql_path: data/pit_sql/ng_a_v2/domain_netease_device.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "NetEase device environment snapshot (< anchor_time, strict MB/GB units)"
   device_history:
-    sql_path: data/pit_sql/ng_a/domain_device_history.sql
-    tier: Tier-2
+    sql_path: data/pit_sql/ng_a_v2/domain_device_history.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_one
+    description: "Pre-credit device swap & app instance reinstall aggregates (< anchor_time)"
+  co_debt:
+    sql_path: data/pit_sql/ng_a_v2/domain_co_debt.sql
+    tier: Tier-1
     join_key: order_id
     granularity: one_to_many
-    description: "Device swap & app reinstall logs"
+    description: "Cross-tenant natural-person BVN co-debt history (< anchor_time)"
+  location:
+    sql_path: data/pit_sql/ng_a_v2/domain_location.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "Dual-source 30d GPS & H3 history (user_location_record UNION ALL device_risk_record)"
 
 cv_protocol:
   n_time_folds: 3
@@ -205,6 +226,10 @@ stop_conditions:
   patience: 5
   same_error_limit: 3
   max_candidates_per_round: 3
+
+# 规则挖掘与月度覆盖率断崖审计门禁：收紧至 0.20，阻断外部特征覆盖断崖漏过
+rule_mining:
+  max_monthly_coverage_drop: 0.20
 
 monitor:
   shadow_log_table: rcp_risk_score_shadow_log
