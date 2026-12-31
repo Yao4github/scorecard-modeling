@@ -31,7 +31,7 @@ description: >-
 3. **4 张图核查要点**：
    - 图 1（`01_score_psi_trend.png`）：核对 `Score PSI` 是否呈渐进式爬坡还是阶跃突刺，以及 `rcp_risk_score_shadow_log` 写入覆盖率是否掉崖；
    - 图 2（`02_feature_drift_csi_shap.png`）：核对漂移是否集中于个别征信附表衍生字段（暗示上游 ETL 断流或取数口径变化），还是全特征同步分布迁移；
-   - 图 3（`03_vintage_monotonicity_swap.png`）：核对主模型与影子模型 5 分箱坏账率单调性是否反转，以及 `Swap-Out` 坏账率是否高于 `Swap-In`；
+   - 图 3（`03_vintage_monotonicity_swap.png`）：核对主模型与影子模型 5 分箱坏账率单调性是否反转、各分箱样本量之和是否严格等于 `mature_count`（`sum(bin.n) == mature_count`）、5 分箱趋势与全局 `KS / AUC` 是否数学自洽，以及 `Swap-Out` 坏账率是否高于 `Swap-In`；
    - 图 4（`04_channel_slice_heterogeneity.png`）：核对是否由单个 `user_install_attribution.gad_source` 买量渠道坏账飙升拉低大盘，还是各渠道一致老化。
 
 ---
@@ -45,6 +45,7 @@ description: >-
   - **`TRAFFIC_MIX_SHIFT`**（单一渠道占比/坏账突刺而主渠道稳定）：**`allow_retrain = false`**，提交运营/策略侧排查对应 `gad_source` 投放渠道或调整准入规则；
   - **`MODEL_DECAY`**（全渠道一致区分度衰减或持续 `Score PSI >= 0.25`）：**`allow_retrain = true`**，附上 `retrain_brief.json` 路径，**经人工审批确认后**方可执行 `extract --env prod` → `auto-fe` → `model-loop`。
 - **空流量 / 空 PSI 防误判硬兜底**：若 `daily_report.json` 含 `NO_TRAFFIC`、`primary_unique_entities == 0`、`score_psi is None` 或 4 张诊断图均无有效数据点，即使 `monitor_critic_packet.json` 自动归类为 `MODEL_DECAY` / `allow_retrain = true`，独立 Critic 必须**强制纠偏为 `ENGINEERING_INCIDENT` 并作废 `retrain_brief.json`（`allow_retrain = false`）**，严禁在无主路基线或冷启动极小样本下触发重训。
+- **分箱样本丢失 / 指标数学矛盾防误判硬兜底**：若 `vintage_report.json` 或图 3 出现 `sum(bin.n) < mature_count`，或全局 `KS / AUC` 正常（与 OOT 基线持平）但 5 分箱却严重倒挂，即使 `monitor_critic_packet.json` 默认兜底为 `MODEL_DECAY` / `allow_retrain = true`，独立 Critic 必须**强制纠偏为 `ENGINEERING_INCIDENT` 并作废 `retrain_brief.json`（`allow_retrain = false`）**，优先排查评估脚本索引对齐与分箱计算逻辑，严禁据此否决模型或触发重训。
 
 > **绝对红线**：任何监控结论与 Critic 判决均**严禁自动修改** `scorecard-ng` 环境变量、`TRAFFIC_EXPERIMENT_CONFIG` 或 Nacos 阈值配置；只允许输出配置补丁与重训提案待人工拍板。
 

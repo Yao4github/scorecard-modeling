@@ -115,3 +115,14 @@ description: >-
 - **唯一合规写法**：
   1. 多源列按优先级回退合并前，统一先将空串、纯空白及 `"nan"`/`"NaN"`/`"None"`/`"none"`/`"null"` 转为 `np.nan`，再链式 `.fillna()`；并对残余 `gender == 0` 等异常占位显式置 `np.nan`（双端 ETL 同源对齐）；
   2. 无状态数值编码类别的白名单集合必须同时兼容整数与 `.0` 浮点字符串形态（如 `("3", "3.0", "4", "4.0")`），并在单元测试中同时传入 `"3"` 与 `"4.0"` 验证。
+
+---
+
+## 12. Pandas 稀疏索引与位置型 `ndarray` 隐式对齐丢样/错配红线
+
+- **缺陷机制**：对布尔过滤后的 `pd.DataFrame`（如 `sub = df[mature_mask].copy()`，保留原始非连续稀疏行索引）直接抽取 `pd.Series`（如 `sub["p_sha"]`），再与按位置索引生成的 `np.ndarray`（如 `y`）通过 `pd.DataFrame({"x": series, "y": pd.Series(y)}).dropna()` 合并时，Pandas 会按行索引隐式对齐：所有原始索引 `>= len(y)` 的记录因 `y=NaN` 被静默丢弃（如 `ng_b_t9_adjust_v1.0.0` FPD7 实测 `510 → 479`、FPD1 `1084 → 1044`），原始索引 `< len(y)` 的记录因前置穿插未成熟行而错位配对，人为制造出 5 分箱倒挂假象。
+- **唯一合规写法**：
+  1. 在特征分箱、单调性校验或评估函数中合并 `pd.Series` 与 `np.ndarray` / 异源序列前，统一通过 `pd.Series(...).reset_index(drop=True)` 对齐为 `0..N-1` 位置索引（参考 [plot_diagnostics.py](../../../src/sc_modeling/critic/plot_diagnostics.py) `compute_ordered_bin_rates`）；
+  2. 显式校验两列长度一致（不等长立即抛 `ValueError`），严禁依赖 `.dropna()` 静默吞掉索引错位产生的 `NaN`；
+  3. 布尔筛选并 `.dropna()` 后的工作副本 `sub` 须立即执行 `sub = sub.reset_index(drop=True)`（参考 [vintage_monitor.py](../../../src/sc_modeling/monitor/vintage_monitor.py) `_evaluate_single_horizon`）；
+  4. 新增或修改相关评估逻辑时，必须补充覆盖“前置/穿插无效行导致有效样本原始索引大于总数”的稀疏索引回归单测（参考 [test_phase_b_critic_scorecard.py](../../../tests/test_phase_b_critic_scorecard.py) 与 [test_monitor_ng_t9_b_adjust.py](../../../tests/test_monitor_ng_t9_b_adjust.py)）。
