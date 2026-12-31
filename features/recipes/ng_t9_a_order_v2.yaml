@@ -1,0 +1,112 @@
+# ==============================================================================
+# NG 租户 9（E4moni）首贷提单审批 A 卡 v2.0 纯数值稳态定稿配方（FPD7，fpd7_slim_clean14）
+# ------------------------------------------------------------------------------
+# 相对 v1.1.0 的核心升级：
+# 1. 主标签正式切换为 `FPD7`（对齐 ng_t9_a_credit_v2.1.0 与线上 monitor-vintage 晋级窗），
+#    稳态窗口锚定 `>= 2026-09-21 00:00:00`（剔除 9 月上旬 CRC 35pp 断崖），
+#    样本量增至 `n=6,013`（含 2026-12 最新全无 OPay 成熟订单 1,395 条，OOT 锁定尾部 902 条）；
+# 2. 彻底剔除受租户 9 OPay 关停永久冲击的 `woe_cat_apply_bank_name` 与全部折内 WoE 字典；
+# 3. 永久封禁贷后回填泄漏列 `user_info.employment_type` / `user_info.industry`；
+# 4. 经 4 组 Dev-Only 消融择优采用 `fpd7_slim_clean14`（14 维纯数值，max_f_psi=0.0763，
+#    reversed=0，消除 order_hour 23→0 周期断层，剔除高噪活体耗时，新增 cf24_rep90d_log_ovd_amt）：
+#    - 3 折 Time-CV AUC=0.55494, KS=0.10852；
+#    - Meta-Val (n=602) AUC=0.58891, KS=0.14742, Top5 Lift=1.427, ECE=0.0486；
+#    - OOF Spearman=0.8571, Score PSI=0.0600, composite_rank_score=0.54555。
+# ==============================================================================
+
+recipe_id: ng_t9_a_order_v2_fpd7_slim_clean14
+country: NG
+tenant_id: 9
+anchor_type: order_approval
+description: >-
+  Nigeria Tenant 9 (E4moni) First-Loan Order-Approval A-Card V2.0 FPD7 Pure-Numeric Recipe
+  (steady start >=2026-09-21, FPD7 n=6,013, zero WoE dicts, excludes OPay-impacted bank_name &
+  post-loan leaked employment_type/industry, keeps user_gender_code, wraps order_hour to
+  order_hour_dist_to_midnight, adds cf24_rep90d_ovd_inst_cnt & cf24_rep90d_log_ovd_amt).
+
+numeric_features:
+  # --- CRC 宽表比率与细表 24m 在逾压力域（7 维） ---
+  - name: crc_performing_facilities_ratio
+    cn_name: CRC正常履约授信占比
+    lineage: rcp_crc_risk_control_features.performing_facilities_ratio
+    monotone_constraint: -1
+    risk_direction: '-'
+  - name: feat_closed_to_total_ratio
+    cn_name: CRC结清账户占总资产比
+    lineage: rcp_crc_risk_control_features.total_closed_accounts, rcp_crc_risk_control_features.total_asset_count
+    monotone_constraint: -1
+    risk_direction: '-'
+  - name: crc_credit_usage_rate
+    cn_name: CRC额度使用率
+    lineage: rcp_crc_risk_control_features.credit_usage_rate
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: crc_single_institution_concentration
+    cn_name: CRC单一机构集中度
+    lineage: rcp_crc_risk_control_features.single_institution_concentration
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: cf24_rep90d_ovd_inst_cnt
+    cn_name: CRC近90天上报在逾去重机构数
+    lineage: rcp_crc_credit_facility_history24.date_reported, rcp_crc_credit_facility_history24.amount_overdue_cal, rcp_crc_credit_facility_history24.num_of_days_in_arrears_cal, rcp_crc_credit_facility_history24.institution_name
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: cf24_rep90d_log_ovd_amt
+    cn_name: CRC近90天上报在逾总金额(log1p)
+    lineage: rcp_crc_credit_facility_history24.date_reported, rcp_crc_credit_facility_history24.amount_overdue_cal
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: crc_performing_facilities
+    cn_name: CRC正常履约笔数
+    lineage: rcp_crc_risk_control_features.performing_facilities
+    monotone_constraint: -1
+    risk_direction: '-'
+
+  # --- 提单 / 周期时间 / 设备 / 画像域（7 维，纯数值无字典） ---
+  - name: user_gender_code
+    cn_name: 用户性别编码
+    lineage: user_info.gender, radar_bvn_info_v2.sex
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: apply_amt_to_monthly_income_ratio
+    cn_name: 申请金额占申报月收入比
+    lineage: order_apply.loan_amount, user_info.monthly_income
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: log_credit_to_order_min
+    cn_name: 授信至提单间隔对数
+    lineage: rcp_product_credit.create_time, order_apply.create_time
+    monotone_constraint: -1
+    risk_direction: '-'
+  - name: nd_log_up_hours
+    cn_name: 设备运行时长小时(log1p)
+    lineage: netease_device_risk_check_result.up_time
+    monotone_constraint: -1
+    risk_direction: '-'
+  - name: nd_is_wifi_or_unknown
+    cn_name: 是否WiFi或未知网络(无状态)
+    lineage: netease_device_risk_check_result.network_type
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: order_hour_dist_to_midnight
+    cn_name: 当笔提单距午夜小时距离
+    lineage: order_apply.create_time
+    monotone_constraint: 1
+    risk_direction: '+'
+  - name: order_dow
+    cn_name: 当笔提单星期几(0-6)
+    lineage: order_apply.create_time
+    monotone_constraint: 1
+    risk_direction: '+'
+
+woe_categorical_features: []
+
+excluded_tables_and_columns:
+  - order_apply.bank_name / woe_cat_apply_bank_name (租户 9 已彻底关闭 OPay 渠道，不可逆结构漂移)
+  - user_info.employment_type / cat_ui_employment_type (贷后复贷回填泄漏，ui.update_time>oa.create_time 96.74%)
+  - user_info.industry / cat_ui_industry (同源贷后回填泄漏，已永久封禁)
+  - rcp_crc_inquiry_history_details.inquiry_date -> crc_inq_days_since_latest (11月覆盖骤降 20.5pp)
+  - rcp_crc_risk_control_features.total_inquiries / one_month_recent_inquiries / six_month_recent_inquiries / days_since_latest_inquiry (2026-10 -> 11 断崖 29.16pp)
+  - user_liveness_log.* -> liveness_succ_dur_sec (分箱呈 W 型噪声，剔除后 MV Top5 Lift 显著提升)
+  - user_info.register_channel / cat_register_channel (PSI=4.5269)
+  - face_compare_record.* / user_bvn_bank_check.* / user_features.* / user_phone_device.* / order_apply.coupon_amount

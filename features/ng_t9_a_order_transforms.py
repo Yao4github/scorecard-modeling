@@ -24,6 +24,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from features.ng_a_v2_transforms import (
+    _parse_flex_date_safe,
+    _parse_mem_mb,
+    _parse_money_safe,
+    _parse_sd_gb,
+    _safe_div,
+)
+
 
 # 全量候选特征简体中文名称映射（用于诊断报告、特征分解释与上线契约）
 FEATURE_CN_NAMES: dict[str, str] = {
@@ -39,6 +47,7 @@ FEATURE_CN_NAMES: dict[str, str] = {
     "apply_fee_to_loan_ratio": "当笔申请手续费率",
     "apply_day_interest_rate": "当笔申请日利率",
     "order_hour": "当笔提单小时(0-23)",
+    "order_hour_dist_to_midnight": "当笔提单距午夜小时距离",
     "order_is_night": "当笔是否凌晨提单(0-5点)",
     "order_dow": "当笔提单星期几(0-6)",
     "is_reapply_first_loan": "是否首申未放后再申放款(is_first=0)",
@@ -107,6 +116,21 @@ FEATURE_CN_NAMES: dict[str, str] = {
     "crc_mobile_contact_changes": "CRC手机号变更次数",
     "crc_days_since_last_mobile_contact_change": "CRC距最近手机变更天数",
     "crc_days_since_birth": "CRC登记出生至今总天数",
+    # 域 7：CRC 查询明细 (idx_report_id, 替代宽表断崖查询列)
+    "crc_inq_cnt_1m": "CRC近1个月查询次数",
+    "crc_inq_cnt_3m": "CRC近3个月查询次数",
+    "crc_inq_cnt_6m": "CRC近6个月查询次数",
+    "crc_inq_cnt_total": "CRC历史总查询次数",
+    "crc_inq_days_since_latest": "CRC距最近查询天数(无记录为NaN)",
+    "crc_inq_1m_to_3m_ratio": "CRC近1月查询占近3月比",
+    "crc_inq_3m_to_6m_ratio": "CRC近3月查询占近6月比",
+    "crc_inq_distinct_inst_type_cnt": "CRC查询机构类型数",
+    # 域 8：CRC 24个月授信账户明细 (idx_report_id)
+    "cf24_rep90d_ovd_inst_cnt": "CRC近90天上报在逾去重机构数",
+    "cf24_rep90d_ovd_cnt": "CRC近90天上报在逾账户笔数",
+    "cf24_rep90d_log_ovd_amt": "CRC近90天上报在逾总金额(log1p)",
+    "cf24_rep90d_max_dpd": "CRC近90天上报最大逾期天数",
+    "cf24_rep90d_ovd_inst_ratio": "CRC近90天在逾机构占比",
     # CRC 常用衍生比率（与 a_ng_modelv2 / ng_a_credit 同源）
     "feat_no_legal_action_rate": "CRC无诉讼账户比率",
     "feat_closed_to_total_ratio": "CRC结清账户占总资产比",
@@ -117,6 +141,7 @@ FEATURE_CN_NAMES: dict[str, str] = {
     "feat_performing_asset_to_total_ratio": "CRC正常资产占总资产比",
     "feat_secured_to_active_ratio": "CRC担保账户占活跃账户比",
     "exp_address_change_density": "CRC地址变更密度",
+    "crc_micro_to_total_acct_ratio": "CRC小贷账户占总资产比",
     # 域 4：网易设备风控快照、换机与重装日志 (<= T_order)
     "nd_risk_level": "网易设备风险等级",
     "nd_boot_count": "设备启动次数",
@@ -128,7 +153,11 @@ FEATURE_CN_NAMES: dict[str, str] = {
     "nd_has_sim": "是否插入SIM卡",
     "nd_is_share_screen": "是否处于投屏状态",
     "nd_battery_level": "设备电量百分比",
+    "nd_mem_total_mb": "设备总内存(MB)",
+    "nd_sd_total_gb": "设备总存储(GB)",
     "nd_up_time_hours": "设备本次开机运行时长(小时)",
+    "nd_log_up_hours": "设备运行时长小时(log1p)",
+    "nd_is_wifi_or_unknown": "是否WiFi或未知网络(无状态)",
     "nd_lock_time_hours": "设备累计锁屏时长(小时)",
     "nd_snapshot_age_days": "设备风控快照距提单天数",
     "dev_update_cnt": "截至提单设备变更次数",
@@ -167,8 +196,6 @@ FEATURE_CN_NAMES: dict[str, str] = {
     "cat_apply_bank_name": "当笔收款银行名称",
     "cat_nd_network_type": "网易设备网络类型",
     "cat_nd_device_type": "网易设备类型",
-    "cat_ui_employment_type": "职业类型",
-    "cat_ui_industry": "所属行业",
     "cat_register_channel": "注册渠道",
     "cat_af_channel": "AppsFlyer渠道",
     "cat_utm_source": "归因UTM来源",
@@ -188,6 +215,7 @@ FEATURE_LINEAGE: dict[str, str] = {
     "apply_fee_to_loan_ratio": "order_apply.fee_amount, order_apply.loan_amount",
     "apply_day_interest_rate": "order_apply.day_interest_rate",
     "order_hour": "order_apply.create_time",
+    "order_hour_dist_to_midnight": "order_apply.create_time",
     "order_is_night": "order_apply.create_time",
     "order_dow": "order_apply.create_time",
     "is_reapply_first_loan": "order_apply.is_first",
@@ -215,8 +243,26 @@ FEATURE_LINEAGE: dict[str, str] = {
     "crc_rep_viability_score": "rcp_crc_report.application_viability_score",
     "crc_rep_search_conf_score": "rcp_crc_report.search_confidence_score",
     "crc_report_age_days": "rcp_crc_report.create_time, order_apply.create_time",
+    "crc_inq_cnt_1m": "rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time",
+    "crc_inq_cnt_3m": "rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time",
+    "crc_inq_cnt_6m": "rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time",
+    "crc_inq_cnt_total": "rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time",
+    "crc_inq_days_since_latest": "rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time",
+    "crc_inq_1m_to_3m_ratio": "rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time",
+    "crc_inq_3m_to_6m_ratio": "rcp_crc_inquiry_history_details.inquiry_date, rcp_crc_report.create_time",
+    "crc_inq_distinct_inst_type_cnt": "rcp_crc_inquiry_history_details.institution_type",
+    "cf24_rep90d_ovd_inst_cnt": "rcp_crc_credit_facility_history24.date_reported, rcp_crc_credit_facility_history24.amount_overdue_cal, rcp_crc_credit_facility_history24.num_of_days_in_arrears_cal, rcp_crc_credit_facility_history24.institution_name",
+    "cf24_rep90d_ovd_cnt": "rcp_crc_credit_facility_history24.date_reported, rcp_crc_credit_facility_history24.amount_overdue_cal, rcp_crc_credit_facility_history24.num_of_days_in_arrears_cal",
+    "cf24_rep90d_log_ovd_amt": "rcp_crc_credit_facility_history24.date_reported, rcp_crc_credit_facility_history24.amount_overdue_cal",
+    "cf24_rep90d_max_dpd": "rcp_crc_credit_facility_history24.date_reported, rcp_crc_credit_facility_history24.num_of_days_in_arrears_cal",
+    "cf24_rep90d_ovd_inst_ratio": "rcp_crc_credit_facility_history24.date_reported, rcp_crc_credit_facility_history24.amount_overdue_cal, rcp_crc_credit_facility_history24.num_of_days_in_arrears_cal, rcp_crc_credit_facility_history24.institution_name",
+    "nd_mem_total_mb": "netease_device_risk_check_result.mem_total",
+    "nd_sd_total_gb": "netease_device_risk_check_result.sd_total",
     "nd_up_time_hours": "netease_device_risk_check_result.up_time",
+    "nd_log_up_hours": "netease_device_risk_check_result.up_time",
+    "nd_is_wifi_or_unknown": "netease_device_risk_check_result.network_type",
     "nd_lock_time_hours": "netease_device_risk_check_result.lock_time",
+    "crc_micro_to_total_acct_ratio": "rcp_crc_risk_control_features.micro_accounts, rcp_crc_risk_control_features.total_asset_count",
     "dev_update_cnt": "user_device_update_log.id",
     "dev_swapped_after_credit": "user_device_update_log.create_time, rcp_product_credit.create_time",
     "app_inst_update_cnt": "user_app_instance_id_update_log.id",
@@ -282,6 +328,8 @@ def _compute_order_behavior_features(spine: pd.DataFrame, ob_df: pd.DataFrame) -
 
     # Step 3: 提单时段与历史首申被拒再申标识
     out["order_hour"] = anchor_t.dt.hour.astype("float64").to_numpy(dtype=np.float64)
+    # 周期化距午夜小时距离 [0, 12]，消除 23 点与 0 点的单调断层
+    out["order_hour_dist_to_midnight"] = np.minimum(out["order_hour"], 24.0 - out["order_hour"])
     out["order_is_night"] = anchor_t.dt.hour.between(0, 5).astype("float64").to_numpy(dtype=np.float64)
     out["order_dow"] = anchor_t.dt.dayofweek.astype("float64").to_numpy(dtype=np.float64)
     out["is_reapply_first_loan"] = (_safe_num(m.get("apply_is_first")) == 0.0).astype("float64").to_numpy(dtype=np.float64)
@@ -434,6 +482,178 @@ def _compute_crc_features(spine: pd.DataFrame, crc_df: pd.DataFrame) -> pd.DataF
     out["feat_performing_asset_to_total_ratio"] = (out["crc_performing_asset_count"] / total_assets).to_numpy(dtype=np.float64)
     out["feat_secured_to_active_ratio"] = (out["crc_secured_accounts"] / active_acc).to_numpy(dtype=np.float64)
     out["exp_address_change_density"] = (out["crc_total_address_changes"] / total_addr).to_numpy(dtype=np.float64)
+    # CRC 小贷账户占总资产比（与 ng_t9_a_credit_v2.1.0 同口径，分母 <= 0 严格保留 NaN）
+    out["crc_micro_to_total_acct_ratio"] = _safe_div(out["crc_micro_accounts"], out["crc_total_asset_count"])
+    return out
+
+
+def _compute_crc_inq_features(spine: pd.DataFrame, inq_df: pd.DataFrame) -> pd.DataFrame:
+    """域 7：基于 `rcp_crc_inquiry_history_details` 计算无断崖查询计数与间隔特征（不输出存在性开关）。
+
+    参考 `ng_a_v2_transforms.py` 同源逻辑，严格以当笔最新 CRC 报告创建日期为回溯锚点：
+    - 无有效查询日期时，`crc_inq_days_since_latest` 严格保留 `NaN`；
+    - 增速比列分母非正时返回 `NaN`。
+    """
+    oids = spine["order_id"].to_numpy()
+    n_rows = len(oids)
+    inq_agg_map: dict[int, dict[str, float]] = {}
+
+    if not inq_df.empty and "order_id" in inq_df.columns:
+        # Step 1: 按 order_id 聚合有效查询日期及机构类型集合
+        for oid_val, grp in inq_df.groupby("order_id", sort=False):
+            rep_date = (
+                _parse_flex_date_safe(grp["crc_report_create_time"].dropna().iloc[0])
+                if "crc_report_create_time" in grp.columns and grp["crc_report_create_time"].notna().any()
+                else None
+            )
+            valid_dates = []
+            inst_types: set[str] = set()
+            for row in grp.itertuples(index=False):
+                d = _parse_flex_date_safe(getattr(row, "inquiry_date", None))
+                if d is not None:
+                    valid_dates.append(d)
+                it = str(getattr(row, "institution_type", "") or "").strip().upper()
+                if it and it not in ("NONE", "NULL", "NAN"):
+                    inst_types.add(it)
+            if not valid_dates:
+                continue
+            ref_d = rep_date or max(valid_dates)
+            lags = [max(0, (ref_d - d).days) for d in valid_dates if d <= ref_d]
+            if not lags:
+                continue
+            inq_agg_map[int(oid_val)] = {
+                "c1": float(sum(1 for lg in lags if lg <= 30)),
+                "c3": float(sum(1 for lg in lags if lg <= 90)),
+                "c6": float(sum(1 for lg in lags if lg <= 180)),
+                "ctot": float(len(lags)),
+                "days_latest": float(min(lags)),
+                "inst_cnt": float(len(inst_types)),
+            }
+
+    # Step 2: 对齐回 spine 顺序（严禁输出 crc_inq_has_record 等存在性指示开关）
+    inq_1m = np.zeros(n_rows, dtype=np.float64)
+    inq_3m = np.zeros(n_rows, dtype=np.float64)
+    inq_6m = np.zeros(n_rows, dtype=np.float64)
+    inq_tot = np.zeros(n_rows, dtype=np.float64)
+    inq_days = np.full(n_rows, np.nan, dtype=np.float64)
+    inq_inst_cnt = np.zeros(n_rows, dtype=np.float64)
+    for i, oid_val in enumerate(oids.tolist()):
+        info = inq_agg_map.get(int(oid_val))
+        if info is not None:
+            inq_1m[i] = info["c1"]
+            inq_3m[i] = info["c3"]
+            inq_6m[i] = info["c6"]
+            inq_tot[i] = info["ctot"]
+            inq_days[i] = info["days_latest"]
+            inq_inst_cnt[i] = info["inst_cnt"]
+
+    out = pd.DataFrame({"order_id": oids})
+    out["crc_inq_cnt_1m"] = inq_1m
+    out["crc_inq_cnt_3m"] = inq_3m
+    out["crc_inq_cnt_6m"] = inq_6m
+    out["crc_inq_cnt_total"] = inq_tot
+    out["crc_inq_days_since_latest"] = inq_days
+    out["crc_inq_1m_to_3m_ratio"] = _safe_div(inq_1m, inq_3m)
+    out["crc_inq_3m_to_6m_ratio"] = _safe_div(inq_3m, inq_6m)
+    out["crc_inq_distinct_inst_type_cnt"] = inq_inst_cnt
+    return out
+
+
+def _compute_crc_cf24_features(
+    spine: pd.DataFrame,
+    cf24_df: pd.DataFrame,
+    crc_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """域 8：基于 `rcp_crc_credit_facility_history24` 计算近 90 天内上报在逾多维压力特征。
+
+    输出特征：
+    - `cf24_rep90d_ovd_inst_cnt`：近 90 天上报且当前在逾的去重机构数；
+    - `cf24_rep90d_ovd_cnt`：近 90 天上报且当前在逾的账户笔数；
+    - `cf24_rep90d_log_ovd_amt`：近 90 天上报在逾总金额 `log1p`；
+    - `cf24_rep90d_max_dpd`：近 90 天上报账户最大逾期天数；
+    - `cf24_rep90d_ovd_inst_ratio`：近 90 天在逾机构数占同期上报总机构数比（无上报机构为 `NaN`）。
+
+    缺失口径对齐 `ng_a_v2_transforms.py`：
+    - 有有效 CRC 报告但明细无近期在逾命中时计数/金额/DPD 填 `0.0`（占比无分母保 `NaN`）；
+    - 无 CRC 报告样本严格保持 `NaN`。
+    """
+    oids = spine["order_id"].to_numpy()
+    n_rows = len(oids)
+    out = pd.DataFrame({"order_id": oids})
+    ovd_inst_cnt = np.full(n_rows, np.nan, dtype=np.float64)
+    ovd_cnt = np.full(n_rows, np.nan, dtype=np.float64)
+    ovd_log_amt = np.full(n_rows, np.nan, dtype=np.float64)
+    ovd_max_dpd = np.full(n_rows, np.nan, dtype=np.float64)
+    ovd_inst_ratio = np.full(n_rows, np.nan, dtype=np.float64)
+
+    # Step 1: 识别具备有效 CRC 报告的 order_id 集合
+    has_rep_set: set[int] = set()
+    if not crc_df.empty and "order_id" in crc_df.columns:
+        rep_mask = pd.Series(False, index=crc_df.index)
+        if "crc_rep_create_time" in crc_df.columns:
+            rep_mask = rep_mask | crc_df["crc_rep_create_time"].notna()
+        if "credit_score" in crc_df.columns:
+            rep_mask = rep_mask | crc_df["credit_score"].notna()
+        has_rep_set = {int(v) for v in crc_df.loc[rep_mask, "order_id"].dropna().tolist()}
+
+    # Step 2: 逐单统计报告前 90 天内上报且当前存在逾期金额或逾期天数的多维指标
+    cf24_map: dict[int, tuple[float, float, float, float, float]] = {}
+    if not cf24_df.empty and "order_id" in cf24_df.columns:
+        for oid_val, grp in cf24_df.groupby("order_id", sort=False):
+            ref_d = (
+                _parse_flex_date_safe(grp["crc_report_create_time"].dropna().iloc[0])
+                if "crc_report_create_time" in grp.columns and grp["crc_report_create_time"].notna().any()
+                else None
+            )
+            if ref_d is None:
+                continue
+            ovd_insts: set[str] = set()
+            rep_insts: set[str] = set()
+            c_ovd = 0.0
+            sum_amt = 0.0
+            max_dpd = 0.0
+            for row in grp.itertuples(index=False):
+                rep_d = _parse_flex_date_safe(getattr(row, "date_reported", None))
+                if rep_d is None or rep_d > ref_d or (ref_d - rep_d).days > 90:
+                    continue
+                inst = str(getattr(row, "institution_name", "") or "").strip().upper()
+                valid_inst = inst if inst and inst not in ("NONE", "NULL", "NAN") else ""
+                if valid_inst:
+                    rep_insts.add(valid_inst)
+                ovd_amt = max(0.0, _parse_money_safe(getattr(row, "amount_overdue_cal", None)))
+                dpd_val = max(0.0, _parse_money_safe(getattr(row, "num_of_days_in_arrears_cal", None)))
+                if ovd_amt > 0.0 or dpd_val > 0.0:
+                    c_ovd += 1.0
+                    sum_amt += ovd_amt
+                    if dpd_val > max_dpd:
+                        max_dpd = dpd_val
+                    if valid_inst:
+                        ovd_insts.add(valid_inst)
+            ratio = (float(len(ovd_insts)) / float(len(rep_insts))) if len(rep_insts) > 0 else np.nan
+            cf24_map[int(oid_val)] = (
+                float(len(ovd_insts)),
+                c_ovd,
+                float(np.log1p(sum_amt)),
+                max_dpd,
+                ratio,
+            )
+
+    # Step 3: 对齐回 spine（有报告无命中填 0.0；占比无分母与无报告严格保持 NaN）
+    for i, oid_val in enumerate(oids.tolist()):
+        k = int(oid_val)
+        if k in cf24_map:
+            ovd_inst_cnt[i], ovd_cnt[i], ovd_log_amt[i], ovd_max_dpd[i], ovd_inst_ratio[i] = cf24_map[k]
+        elif k in has_rep_set:
+            ovd_inst_cnt[i] = 0.0
+            ovd_cnt[i] = 0.0
+            ovd_log_amt[i] = 0.0
+            ovd_max_dpd[i] = 0.0
+
+    out["cf24_rep90d_ovd_inst_cnt"] = ovd_inst_cnt
+    out["cf24_rep90d_ovd_cnt"] = ovd_cnt
+    out["cf24_rep90d_log_ovd_amt"] = ovd_log_amt
+    out["cf24_rep90d_max_dpd"] = ovd_max_dpd
+    out["cf24_rep90d_ovd_inst_ratio"] = ovd_inst_ratio
     return out
 
 
@@ -455,8 +675,23 @@ def _compute_device_netease_features(
     cred_t = pd.to_datetime(credit_create_time, errors="coerce")
 
     out["nd_up_time_hours"] = (_safe_num(m.get("nd_up_time")) / 3600.0).clip(lower=0.0).to_numpy(dtype=np.float64)
+    # 运行时长 log1p（非负有效值取对数，负数或缺失保持 NaN）
+    up_h = out["nd_up_time_hours"].to_numpy(dtype=np.float64)
+    log_up = np.full(len(up_h), np.nan, dtype=np.float64)
+    valid_up = np.isfinite(up_h) & (up_h >= 0.0)
+    log_up[valid_up] = np.log1p(up_h[valid_up])
+    out["nd_log_up_hours"] = log_up
     out["nd_lock_time_hours"] = (_safe_num(m.get("nd_lock_time")) / 3600.0).clip(lower=0.0).to_numpy(dtype=np.float64)
     out["nd_snapshot_age_days"] = ((anchor_t - nd_t).dt.total_seconds() / 86400.0).clip(lower=0.0).to_numpy(dtype=np.float64)
+    # 物理单位严格换算：mem_total 原生 Bytes -> MB；sd_total 原生 KB -> GB
+    if "nd_mem_total" in m.columns:
+        out["nd_mem_total_mb"] = m["nd_mem_total"].map(_parse_mem_mb).to_numpy(dtype=np.float64)
+    else:
+        out["nd_mem_total_mb"] = np.nan
+    if "nd_sd_total" in m.columns:
+        out["nd_sd_total_gb"] = m["nd_sd_total"].map(_parse_sd_gb).to_numpy(dtype=np.float64)
+    else:
+        out["nd_sd_total_gb"] = np.nan
 
     for col in (
         "nd_risk_level",
@@ -489,6 +724,10 @@ def _compute_device_netease_features(
     out["distinct_swap_device_cnt"] = _safe_num(m.get("distinct_swap_device_cnt")).fillna(0.0).to_numpy(dtype=np.float64)
 
     out["cat_nd_network_type"] = _clean_cat(m.get("nd_network_type")).to_numpy()
+    # 无状态二值化网络类型（对齐 ng_t9_a_credit_v2.1.0，零 WoE 字典依赖）
+    out["nd_is_wifi_or_unknown"] = (
+        pd.Series(out["cat_nd_network_type"]).isin(["1", "1.0", "__MISSING__", "-1", "-1.0"]).astype("float64").to_numpy()
+    )
     out["cat_nd_device_type"] = _clean_cat(m.get("nd_device_type")).to_numpy()
     return out
 
@@ -568,9 +807,8 @@ def _compute_profile_static_features(
     out["uia_is_fraud_suspected"] = _safe_num(m.get("uia_is_fraud_suspected")).to_numpy(dtype=np.float64)
     out["uia_decision_seconds"] = _safe_num(m.get("uia_decision_seconds")).clip(lower=0.0).to_numpy(dtype=np.float64)
 
+    # 已永久移除存在 96.74% 贷后回填泄漏的 user_info.employment_type / user_info.industry 类别提取
     for raw_c, dst_c in [
-        ("ui_employment_type", "cat_ui_employment_type"),
-        ("ui_industry", "cat_ui_industry"),
         ("register_channel", "cat_register_channel"),
         ("af_channel", "cat_af_channel"),
         ("utm_source", "cat_utm_source"),
@@ -656,7 +894,10 @@ def build_ng_t9_a_order_feature_frame(
     )["credit_create_time"]
 
     lb_feats = _compute_liveness_bank_features(spine, _load("domain_liveness_bank"))
-    crc_feats = _compute_crc_features(spine, _load("domain_crc"))
+    crc_raw = _load("domain_crc")
+    crc_feats = _compute_crc_features(spine, crc_raw)
+    crc_inq_feats = _compute_crc_inq_features(spine, _load("domain_crc_inq"))
+    crc_cf24_feats = _compute_crc_cf24_features(spine, _load("domain_crc_cf24"), crc_raw)
     dev_feats = _compute_device_netease_features(spine, _load("domain_device_netease"), cred_aligned)
     prof_feats = _compute_profile_static_features(spine, _load("domain_profile_static"), cred_aligned)
     cd_feats = _compute_co_debt_features(spine, _load("domain_co_debt"))
@@ -666,6 +907,8 @@ def build_ng_t9_a_order_feature_frame(
         .merge(ob_feats, on="order_id", how="left")
         .merge(lb_feats, on="order_id", how="left")
         .merge(crc_feats, on="order_id", how="left")
+        .merge(crc_inq_feats, on="order_id", how="left")
+        .merge(crc_cf24_feats, on="order_id", how="left")
         .merge(dev_feats, on="order_id", how="left")
         .merge(prof_feats, on="order_id", how="left")
         .merge(cd_feats, on="order_id", how="left")

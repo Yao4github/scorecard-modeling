@@ -56,7 +56,7 @@ LEFT JOIN (
       AND oa_i.is_usernew = 1
       AND oa_i.is_first = 1
       AND oa_i.loan_time IS NOT NULL
-      AND oa_i.create_time >= '2026-09-01 00:00:00'
+      AND oa_i.create_time >= '2026-09-21 00:00:00'
     GROUP BY oa_i.id
 ) AS cd_agg
     ON cd_agg.order_id = oa.id
@@ -67,6 +67,6 @@ WHERE oa.tenant_id = 9
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''
-  AND oa.create_time >= '2026-09-01 00:00:00'
-  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)
+  AND oa.create_time >= '2026-09-21 00:00:00'
+  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 7 DAY)
 ORDER BY oa.id ASC;

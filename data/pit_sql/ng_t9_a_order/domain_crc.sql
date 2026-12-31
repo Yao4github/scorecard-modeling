@@ -74,6 +74,6 @@ WHERE oa.tenant_id = 9
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''
-  AND oa.create_time >= '2026-09-01 00:00:00'
-  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)
+  AND oa.create_time >= '2026-09-21 00:00:00'
+  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 7 DAY)
 ORDER BY oa.id ASC;

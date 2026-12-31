@@ -18,6 +18,8 @@ SELECT
     nd.network_type AS nd_network_type,
     nd.battery_level AS nd_battery_level,
     nd.device_type AS nd_device_type,
+    nd.mem_total AS nd_mem_total,
+    nd.sd_total AS nd_sd_total,
     COALESCE(dev_hist.dev_update_cnt, 0) AS dev_update_cnt,
     COALESCE(dev_hist.dev_update_7d_cnt, 0) AS dev_update_7d_cnt,
     dev_hist.last_device_swap_time AS last_device_swap_time,
@@ -50,7 +52,7 @@ LEFT JOIN (
       AND oa_i.is_usernew = 1
       AND oa_i.is_first = 1
       AND oa_i.loan_time IS NOT NULL
-      AND oa_i.create_time >= '2026-09-01 00:00:00'
+      AND oa_i.create_time >= '2026-09-21 00:00:00'
     GROUP BY oa_i.id
 ) AS dev_hist
     ON dev_hist.order_id = oa.id
@@ -70,7 +72,7 @@ LEFT JOIN (
       AND oa_i2.is_usernew = 1
       AND oa_i2.is_first = 1
       AND oa_i2.loan_time IS NOT NULL
-      AND oa_i2.create_time >= '2026-09-01 00:00:00'
+      AND oa_i2.create_time >= '2026-09-21 00:00:00'
     GROUP BY oa_i2.id
 ) AS app_hist
     ON app_hist.order_id = oa.id
@@ -81,6 +83,6 @@ WHERE oa.tenant_id = 9
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''
-  AND oa.create_time >= '2026-09-01 00:00:00'
-  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)
+  AND oa.create_time >= '2026-09-21 00:00:00'
+  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 7 DAY)
 ORDER BY oa.id ASC;
