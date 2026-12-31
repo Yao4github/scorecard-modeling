@@ -96,14 +96,17 @@ description: >-
 
 ---
 
-## 10. 定位数据由 `user_location_record` 迁至 `device_risk_record` 的双源兼容红线
+## 10. 定位数据由 `user_location_record` 迁至 `device_risk_record` 的口径隔离与兼容红线
 
-- **业务迁移事实（2026-11 起）**：`XYCLoan` 新上报接口 `POST /device/uploadDeviceRiskData` 统一落表 `device_risk_record`（主表含标量与定位 JSON）与 `device_risk_detail`（大 JSON 附表）。NG 租户 `9` 自 `2026-11-20 14:32:49` 起彻底停止向 `user_location_record` 写库（租户 `8` / `200` 同步骤降 `99.7%–99.9%`，`2026-12` 全月仅 `16` / `86` 条）；UG 租户 `85 / 89 / 90 / 91` 亦已于 `2026-12` 启动测试写入。仅查旧表 `user_location_record` 会导致新客定位特征（如 `d6_has_pre_credit_loc`、`d6_loc_distinct_city_cnt`）与定位规则（`REJ_11` / `REJ_08`）全面失效。
-- **唯一合规双源口径**：
-  1. 离线 `data/pit_sql/*/domain_*location.sql` 必须采用 `user_location_record` 与 `device_risk_record` 的 **`UNION ALL` 双源合并**（新表分支强制过滤 `device_risk_record.tenant_id = oa.tenant_id` 与 `device_risk_record.location_status = 'OK'`，并使用 `-drr.id AS location_record_id` 避免主键冲突）；
-  2. 新表字段映射：`locality` 取 `NULLIF(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.result.locality'))), ''), 'null')`，`admin_area` 取 `$.result.adminArea`，`country_name` 取 `$.result.countryName`，`gps_provider_type` 取 `$.provider`，`mock_location_flag` 综合 `device_risk_record.is_mock_settings_on = 1` 与 `LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.isMock')), '')) = 'true'`，`h3_index` / `parent_h3_index` / `gps_accuracy_meters` / `grid_distance_meters` 直取标量列；
-  3. **严禁在 SQL 字符串字面量中出现 `'ORDER_SUCCESS'`**（防止触发 Gate 1 `FORBIDDEN_DEVICE_RISK_STEP`），统一依赖严格 PIT 时间截断（`device_risk_record.create_time < / <= anchor_time` 且在 30/90 天窗口内）隔离授信/提单后记录；
-  4. **双仓同源门禁**：`scorecard-ng` 线上 ETL（`ng_t9_fraud_pre_v1.0.0` 及预防性兼容 UG 3 处定位查询）必须同步改造为 `device_risk_record` + `user_location_record` 双源合并，避免 Train-Serve Skew。
+- **业务迁移事实（2026-11 起）**：`XYCLoan` 新上报接口 `POST /device/uploadDeviceRiskData` 统一落表 `device_risk_record`（主表含标量与定位 JSON）与 `device_risk_detail`（大 JSON 附表）。NG 租户 `9` 自 `2026-11-20 14:32:49` 起彻底停止向 `user_location_record` 写库（租户 `8` / `200` 同步骤降 `99.7%–99.9%`，`2026-12` 全月仅 `16` / `86` 条）；UG 租户 `85 / 89 / 90 / 91` 亦已于 `2026-12` 启动测试写入（生产实测 `2026-12` 全月 `device_risk_record` 仅 `5` 条测试数据、`user_location_record` 仍正常写入 `12,987` 条，UG 尚未切表）。仅查旧表 `user_location_record` 会导致新客定位特征（如 `d6_has_pre_credit_loc`、`d6_loc_distinct_city_cnt`）与定位规则（`REJ_11` / `REJ_08`）全面失效。
+- **离线评估与训练口径红线（严禁新旧表混评/混训）**：
+  1. 两表存在结构性覆盖断层（NG 租户 `9` 旧表 `user_location_record` 覆盖率约 `68%` vs 新表 `device_risk_record` 在 `device_risk_record.location_status = 'OK'` 下覆盖率达 `88%–92.5%`），且采集触发时机与 `locality` 密度不同；**严禁将旧表与新表通过 `UNION ALL` 合并进同一离线训练、OOT 或监控评估窗口**（尤其对 `d6_has_pre_credit_loc`、`d6_loc_distinct_city_cnt`、`d7_loc_record_cnt` 等覆盖率/频次敏感特征）；
+  2. 后续新建/重训涉及 `data/pit_sql/<card>/domain_*location.sql`（含 `data/pit_sql/ng_pre_fraud/domain_location.sql`）须按以下两条路线拆分：
+     - **路线 A（推荐，用于启用新表定位特征的 V2 模型）**：将 `spine.sql` 与 `domain_location.sql` 锚定在切表后的**纯 `device_risk_record` 稳态起点**（NG 租户 `9` 为 `device_risk_record.create_time >= '2026-11-20'`），仅查新表独立建模与评估，不拼接旧表 `user_location_record`；
+     - **路线 B（用于仍需跨切表前长窗口训练的模型）**：直接剔除对覆盖率/频次敏感的定位特征，不依赖跨表 `UNION ALL` 口径做离线定位特征评估；
+  3. **新表字段解析口径**：`device_risk_record.tenant_id = oa.tenant_id` 且 `device_risk_record.location_status = 'OK'`，主键防冲突可用 `-drr.id AS location_record_id`；`locality` 取 `NULLIF(NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.result.locality'))), ''), 'null')`，`admin_area` 取 `$.result.adminArea`，`country_name` 取 `$.result.countryName`，`gps_provider_type` 取 `$.provider`，`mock_location_flag` 综合 `device_risk_record.is_mock_settings_on = 1` 与 `LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(drr.location_data_json, '$.isMock')), '')) = 'true'`，`device_risk_record.h3_index` / `device_risk_record.parent_h3_index` / `device_risk_record.gps_accuracy_meters` / `device_risk_record.grid_distance_meters` 直取标量列；
+  4. **严禁在 SQL 字符串字面量中出现 `'ORDER_SUCCESS'`**（防止触发 Gate 1 `FORBIDDEN_DEVICE_RISK_STEP`），统一依赖严格 PIT 时间截断（`device_risk_record.create_time < / <= anchor_time` 且在 30/90 天窗口内）隔离授信/提单后记录；
+  5. **线上兼容定位与 UG 切表预警**：`scorecard-ng` 线上 `user_location_record UNION ALL device_risk_record` 双源查询仅作为**存量旧模型过渡期的防断流兜底**，不等价于离线可混表评估；UG 现役含定位特征模型（`ug_t89_90_91_a_credit_v2.0.0`、`ug_t89_90_91_a_order_v1.0.0`）目前运行在纯旧表稳态期，未来 UG 正式切表后须同样严守新旧表隔离红线，不得混评。
 
 ---
 
