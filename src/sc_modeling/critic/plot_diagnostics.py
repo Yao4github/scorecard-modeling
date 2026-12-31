@@ -48,13 +48,24 @@ def compute_ordered_bin_rates(
     y: pd.Series | np.ndarray,
     q: int = 5,
 ) -> list[dict[str, Any]]:
-    """Group feature values into strictly numerically ascending bins without ASCII str sorting."""
-    tmp = pd.DataFrame(
-        {
-            "x": pd.to_numeric(series, errors="coerce"),
-            "y": pd.to_numeric(pd.Series(y), errors="coerce"),
-        }
-    ).dropna()
+    """按数值升序分组计算各分箱坏账率（避免 ASCII 字符串排序错位）。
+
+    核心防错设计：
+    - `series` 与 `y` 均统一通过 `reset_index(drop=True)` 转为 `0..N-1` 位置对齐序列，
+      杜绝带稀疏行索引的 `pd.Series` 与无索引 `np.ndarray` 在构造 DataFrame 时因 Pandas
+      隐式索引对齐引发样本静默丢失与特征/标签错位配对；
+    - 显式校验两者长度一致，防止不等长输入静默截断。
+    """
+    # Step 1: 统一重置为位置索引，确保数值列与标签列严格逐行对齐
+    x_aligned = pd.to_numeric(pd.Series(series).reset_index(drop=True), errors="coerce")
+    y_aligned = pd.to_numeric(pd.Series(y).reset_index(drop=True), errors="coerce")
+    if len(x_aligned) != len(y_aligned):
+        raise ValueError(
+            f"compute_ordered_bin_rates 输入长度不一致: len(series)={len(x_aligned)} != len(y)={len(y_aligned)}"
+        )
+
+    # Step 2: 过滤缺失值并按数值升序分箱聚合
+    tmp = pd.DataFrame({"x": x_aligned, "y": y_aligned}).dropna()
     if len(tmp) == 0:
         return []
 

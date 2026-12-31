@@ -147,6 +147,8 @@ def _evaluate_single_horizon(
     else:
         # 独立挑战者模式：保留所有 shadow_prob 有效的成熟订单（含 primary_prob 为 NULL 的全量客群）
         sub = sub.dropna(subset=["p_sha"]).copy()
+    # 重置为连续位置索引，确保后续 sub["p_sha"] / sub["p_pri"] 与位置型 ndarray 标签 y 严格对齐
+    sub = sub.reset_index(drop=True)
 
     if len(sub) == 0:
         return {

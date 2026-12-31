@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from sc_modeling.monitor import (
     run_monitor_diagnose,
 )
 from sc_modeling.monitor.data_loader import fetch_shadow_daily_bundle
+from sc_modeling.monitor.vintage_monitor import _evaluate_single_horizon
 
 
 class _RecordingCursor:
@@ -266,3 +267,59 @@ def test_ng_t9_b_adjust_diagnose_no_traffic_routes_to_engineering() -> None:
     assert pkt["allow_retrain"] is False
     assert pkt["retrain_brief_path"] is None
     assert "NO_TRAFFIC" in pkt["engineering_hits"]
+
+
+def test_ng_t9_b_adjust_vintage_non_contiguous_mature_index_monotonicity() -> None:
+    """防回归单测：前置与穿插大量未成熟订单导致成熟样本原始索引稀疏时，5 分箱须零丢样且保持真实单调性。"""
+    as_of = date(2026, 12, 31)
+    n_mature = 100
+    rows: list[dict[str, Any]] = []
+
+    # Step 1: 前置 120 条未成熟订单，确保所有成熟订单的原始行索引均大于 n_mature（旧实现会全量丢弃）
+    for i in range(120):
+        rows.append(
+            {
+                "first_must_refund_time": date(2026, 12, 28),
+                "overdue_days": 0,
+                "shadow_prob": 0.90 - 0.005 * (i % 50),
+                "primary_prob": None,
+            }
+        )
+
+    # Step 2: 穿插成熟订单与未成熟订单，令成熟订单 shadow_prob 与 FPD7 违约标签强正相关
+    mature_probs = np.linspace(0.05, 0.95, n_mature)
+    for idx, prob in enumerate(mature_probs):
+        rows.append(
+            {
+                "first_must_refund_time": date(2026, 12, 20),
+                "overdue_days": 10 if prob >= 0.50 else 0,
+                "shadow_prob": float(prob),
+                "primary_prob": None,
+            }
+        )
+        # 每两条成熟订单间穿插一条未成熟订单，制造非连续稀疏索引
+        if idx % 2 == 0:
+            rows.append(
+                {
+                    "first_must_refund_time": date(2026, 12, 29),
+                    "overdue_days": 0,
+                    "shadow_prob": 0.50,
+                    "primary_prob": None,
+                }
+            )
+
+    joined_df = pd.DataFrame(rows)
+    res = _evaluate_single_horizon(
+        df=joined_df,
+        horizon=7,
+        as_of_date=as_of,
+        swap_quantile=0.80,
+        has_primary_model=False,
+    )
+    assert res["mature_count"] == n_mature
+    bins = res["monotonicity_challenger"]["bins"]
+    assert len(bins) == 5
+    assert sum(b["n"] for b in bins) == n_mature
+    assert res["monotonicity_challenger"]["inverted"] is False
+    assert res["monotonicity_challenger"]["top_minus_bottom"] is not None
+    assert res["monotonicity_challenger"]["top_minus_bottom"] > 0.2

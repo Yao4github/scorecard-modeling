@@ -237,6 +237,28 @@ def test_ordered_bin_rates_ascends_across_negatives_and_large_numbers() -> None:
     assert bins_big[-1]["right"] > 100000.0
 
 
+def test_ordered_bin_rates_handles_non_contiguous_series_index_with_ndarray_y() -> None:
+    """防回归单测：带稀疏大索引的 `pd.Series` 与位置型 `np.ndarray` 混传时不得丢样本或错位配对。"""
+    n = 250
+    probs = np.linspace(0.05, 0.95, n)
+    # 构造强正单调标签：前一半低风险全为 0，后一半高风险全为 1
+    y_arr = (probs >= 0.50).astype(np.int64)
+    # 构造非连续且绝大多数大于 n 的行索引，复现 Pandas 隐式索引对齐导致丢样本与错配的场景
+    sparse_index = np.arange(10, 10 + 3 * n, 3)
+    prob_series = pd.Series(probs, index=sparse_index)
+
+    bins = compute_ordered_bin_rates(prob_series, y_arr, q=5)
+    assert len(bins) == 5
+    assert sum(b["n"] for b in bins) == n
+    # 最低风险箱坏账率应为 0.0，最高风险箱坏账率应为 1.0
+    assert bins[0]["bad_rate"] == 0.0
+    assert bins[-1]["bad_rate"] == 1.0
+
+    # 显式校验长度不一致时抛出 ValueError，禁止静默截断
+    with pytest.raises(ValueError, match="长度不一致"):
+        compute_ordered_bin_rates(prob_series, y_arr[:-1], q=5)
+
+
 def test_critic_gate_blocks_in_sample_when_oos_preds_missing(tmp_path: Path) -> None:
     rng = np.random.default_rng(910)
     n = 300
