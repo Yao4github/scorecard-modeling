@@ -807,3 +807,67 @@ def test_monitor_diagnose_vintage_fallback_channel_and_daily() -> None:
     for item in pkt["visual_review_checklist"]:
         p = Path(item["path"])
         assert p.exists() and p.stat().st_size > 1000
+
+
+def test_ng_a_credit_v2_1_skips_legacy_crc_replay_and_profile_defaults():
+    """验证 ng_t9_a_credit_v2.1.0 跳过旧 V1 10 维 CRC 重放查询，且 Profile 默认监控配置已对齐 V2.1。"""
+    from sc_modeling.config import load_profile
+    from sc_modeling.monitor.data_loader import _resolve_shadow_launch_time, fetch_shadow_daily_bundle
+
+    # Step 1: 校验 Profile 默认挑战者版本与上线时间下限（NG WAT 11:05:00）
+    profile = load_profile("ng_a_credit")
+    mon_cfg = profile.monitor_config
+    assert mon_cfg["default_challenger_version"] == "ng_t9_a_credit_v2.1.0"
+    assert _resolve_shadow_launch_time(mon_cfg, "ng_t9_a_credit_v2.1.0") == "2026-12-30 11:05:00"
+
+    # Step 2: 构造假只读连接并追踪 SQL，确认不触发旧 V1 的 rcp_crc_* 重放扫表
+    executed_sqls: list[str] = []
+
+    class _FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, sql: str, _params=None):
+            executed_sqls.append(sql)
+
+        def fetchall(self):
+            if executed_sqls and "rcp_risk_score_shadow_log" in executed_sqls[-1]:
+                return [
+                    {
+                        "id": 1,
+                        "tenant_id": 9,
+                        "user_id": 1001,
+                        "bvn_no": "22212345678",
+                        "is_new": 1,
+                        "primary_model": "a_ng_modelv2",
+                        "primary_score": 550.0,
+                        "primary_prob": 0.65,
+                        "shadow_model": "ng_t9_a_credit_v2.1.0",
+                        "shadow_score": 590.0,
+                        "shadow_prob": 0.52,
+                        "shadow_feature_scores": "{}",
+                        "latency_ms": 10,
+                        "create_time": "2026-12-30 13:05:30",
+                    }
+                ]
+            return []
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+        def close(self):
+            pass
+
+    bundle = fetch_shadow_daily_bundle(
+        profile=profile,
+        version="ng_t9_a_credit_v2.1.0",
+        env="test",
+        since="2026-12-30 11:05:00",
+        conn=_FakeConn(),
+    )
+    assert bundle["replay_features_df"].empty
+    assert not any("rcp_crc_" in sql for sql in executed_sqls)

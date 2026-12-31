@@ -659,9 +659,17 @@ def fetch_shadow_daily_bundle(
             primary_df = pd.DataFrame(primary_rows)
             credit_df = pd.DataFrame(credit_rows)
 
-            # Step 4: 仅 NG 首贷 A 卡按全窗口等距分层抽样 BVN，批量回查 rcp_crc_* 执行 Parity 重算与全窗 CSI 审计；UG/B 卡严禁查 CRC
+            # Step 4: 仅旧 V1（ng_a_credit_track_a_v1）执行 10 维纯 CRC 抽样重放对照与 CSI 审计；
+            # 新多域版本（如 ng_t9_a_credit_v2.1.0）跳过旧 10 维扫表，避免无效查库与仅产出 2 列残缺 CSI，
+            # 直接复用已落库的 13 维中文特征分 rcp_risk_score_shadow_log.shadow_feature_scores 做全量漂移监控；UG/B 卡严禁查 CRC
             replay_records: list[dict[str, Any]] = []
-            if enable_ng_crc_replay and parity_samples > 0 and not shadow_df.empty and "bvn_no" in shadow_df.columns:
+            if (
+                enable_ng_crc_replay
+                and version == "ng_a_credit_track_a_v1"
+                and parity_samples > 0
+                and not shadow_df.empty
+                and "bvn_no" in shadow_df.columns
+            ):
                 valid_bvn_mask = shadow_df["bvn_no"].notna() & (shadow_df["bvn_no"].astype(str).str.strip() != "")
                 valid_shadow_df = shadow_df[valid_bvn_mask].reset_index(drop=True)
                 if not valid_shadow_df.empty:
