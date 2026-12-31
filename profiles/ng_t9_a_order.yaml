@@ -19,8 +19,8 @@ candidate:
   target_polarity: bad_is_1
   transforms_module: features/ng_t9_a_order_transforms.py
   registry_path: features/ng_t9_a_order_feature_registry.json
-  # 默认采用已剔除 crc_total_inquiries 断崖特征的 v1.1 稳定特征配方
-  recipe_path: features/recipes/ng_t9_a_order_v1_1.yaml
+  # 默认采用已定稿的 v2.0 纯数值稳态配方（14 维，0 WoE 字典，>=2026-09-21，FPD7）
+  recipe_path: features/recipes/ng_t9_a_order_v2.yaml
   pit_sql_path: data/pit_sql/ng_t9_a_order/spine.sql
   default_dataset_path: tmp/datasets/prod/ng_t9_a_order/modeling_table.parquet
   default_multidomain_dir: tmp/datasets/prod/ng_t9_a_order
@@ -33,8 +33,8 @@ schema_contract:
   due_date_col: order_apply.first_must_refund_time
   overdue_days_col: order_apply.overdue_days
   label_col: label_bad
-  dpd_threshold: 15
-  maturity_buffer_days: 15
+  dpd_threshold: 7
+  maturity_buffer_days: 7
 
 allowed_tables:
   - order_apply
@@ -44,6 +44,8 @@ allowed_tables:
   - user_bank_info
   - rcp_crc_risk_control_features
   - rcp_crc_report
+  - rcp_crc_inquiry_history_details
+  - rcp_crc_credit_facility_history24
   - netease_device_risk_check_result
   - user_device_update_log
   - user_app_instance_id_update_log
@@ -103,6 +105,8 @@ forbidden_feature_columns:
   - user_info.nin_review_status
   - user_info.work_review_status
   - user_info.edu_review_status
+  - user_info.employment_type
+  - user_info.industry
 
 pit_rules:
   detail_tables:
@@ -112,6 +116,8 @@ pit_rules:
     - user_bank_info
     - rcp_crc_risk_control_features
     - rcp_crc_report
+    - rcp_crc_inquiry_history_details
+    - rcp_crc_credit_facility_history24
     - netease_device_risk_check_result
     - user_device_update_log
     - user_app_instance_id_update_log
@@ -129,7 +135,7 @@ domains:
     tier: Tier-1
     join_key: order_id
     granularity: one_to_one
-    description: "NG Tenant 9 mature DPD>=15 first-loan first-order spine (is_usernew=1 & is_first=1, >=2026-09-01)"
+    description: "NG Tenant 9 mature DPD>=7 first-loan first-order spine (is_usernew=1 & is_first=1, >=2026-09-21)"
   eval_labels:
     sql_path: data/pit_sql/ng_t9_a_order/domain_eval_labels.sql
     tier: Analysis-Only
@@ -155,6 +161,18 @@ domains:
     join_key: order_id
     granularity: one_to_one
     description: "NG CRC bureau features & report scores strictly < T_order"
+  crc_inq:
+    sql_path: data/pit_sql/ng_t9_a_order/domain_crc_inq.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "NG CRC inquiry history details via idx_report_id strictly < T_order (replaces cliffed wide query cols)"
+  crc_cf24:
+    sql_path: data/pit_sql/ng_t9_a_order/domain_crc_cf24.sql
+    tier: Tier-1
+    join_key: order_id
+    granularity: one_to_many
+    description: "NG CRC 24m credit facility details via idx_report_id strictly < T_order (recent 90d overdue distinct institutions)"
   device_netease:
     sql_path: data/pit_sql/ng_t9_a_order/domain_device_netease.sql
     tier: Tier-1
@@ -229,9 +247,8 @@ monitor:
   order_approval_after_tolerance_sec: 600
   rollout_env_prefix: NG_T9_A_ORDER
   rollout_salt: ng_t9_a_order_salt_2026
-  # 离线发版默认挑战者版本升级为 ng_t9_a_order_v1.1.0
-  # 已知业务变更：租户 9 已彻底关闭 OPay 渠道，woe_cat_apply_bank_name（order_apply.bank_name）线上局部高漂移属已知渠道切换（TRAFFIC_MIX_SHIFT），非 ETL 故障
-  default_challenger_version: ng_t9_a_order_v1.1.0
+  # 离线发版默认挑战者版本升级为 ng_t9_a_order_v2.0.0（14 维纯数值，0 WoE 字典，已彻底剔除 OPay 银行名 WoE 与贷后回填泄漏列）
+  default_challenger_version: ng_t9_a_order_v2.0.0
   daily_thresholds:
     min_shadow_coverage_green: 0.98
     min_shadow_coverage_yellow: 0.95

@@ -1,4 +1,5 @@
 -- 域 5：静态基础档案、注册不可变属性、安装归因与 BVN 雷达（1:1，严格 <= T_order）
+-- 注：已永久移除存在 96.74% 贷后回填泄漏的 user_info.employment_type 与 user_info.industry。
 SELECT
     oa.id AS order_id,
     oa.create_time AS anchor_time,
@@ -6,9 +7,7 @@ SELECT
     ui.gender AS kyc_gender,
     ui.monthly_income AS ui_monthly_income,
     ui.monthly_expenses AS ui_monthly_expenses,
-    ui.employment_type AS ui_employment_type,
     ui.years_of_employment AS ui_years_of_employment,
-    ui.industry AS ui_industry,
     ui.register_channel AS register_channel,
     ui.create_time AS user_reg_time,
     ue.reg_app_from AS reg_app_from,
@@ -57,6 +56,6 @@ WHERE oa.tenant_id = 9
   AND COALESCE(oa.loan_type, 'NORMAL') <> 'EXTENSION'
   AND oa.bvn_no IS NOT NULL
   AND oa.bvn_no <> ''
-  AND oa.create_time >= '2026-09-01 00:00:00'
-  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 15 DAY)
+  AND oa.create_time >= '2026-09-21 00:00:00'
+  AND oa.first_must_refund_time < DATE_SUB(CURDATE(), INTERVAL 7 DAY)
 ORDER BY oa.id ASC;
